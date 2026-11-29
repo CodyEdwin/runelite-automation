@@ -59,6 +59,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	private static final double RADIUS = 24;      // body radius for collision
 	private static final double WALK = 420, RUN = 850; // local units per second (a tile is 128)
 	private static final double GRAVITY = 2600, JUMP = 720;
+	private static final double FUEL = 15, THRUST = 4200, MAX_RISE = 900, MAX_AIR = 2500, REFUEL = 3;
+	private static final double WALL = 260;       // above this you fly over walls and objects
 	private static final double MAX_PITCH = Math.toRadians(85);
 	private static final double KEY_TURN = 2.4;   // radians per second for arrow keys
 	private static final double UNITS = 2048 / (2 * Math.PI);
@@ -82,6 +84,11 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	@Inject
 	private FpsModeConfig config;
 
+	@Inject
+	private net.runelite.client.ui.overlay.OverlayManager overlayManager;
+
+	private final FuelOverlay fuelOverlay = new FuelOverlay();
+
 	private volatile boolean active;
 	private volatile boolean fwd, back, left, right, run, jump, turnL, turnR, lookU, lookD;
 
@@ -90,6 +97,9 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	private double wx, wy;       // eye position in world units (tile * 128), survives region loads
 	private double eyeHeight;    // game height of the eye (negative is up)
 	private double air, vz;      // jump: height above ground and vertical speed
+	private boolean jetpack, jumpHeld;
+	private volatile double fuel = FUEL;
+	private int lockCheck;
 	private double yaw, pitch;   // radians, as the GPU plugin uses them; pitch > 0 looks down
 	private boolean seeded, radians, heightIsY;
 	private int yawSign = 1;
@@ -204,6 +214,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		mouseManager.registerMouseListener(mouse);
 		mouseManager.registerMouseWheelListener(wheel);
 		renderCallbackManager.register(hideSelf);
+		overlayManager.add(fuelOverlay);
 	}
 
 	@Override
@@ -213,6 +224,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		mouseManager.unregisterMouseListener(mouse);
 		mouseManager.unregisterMouseWheelListener(wheel);
 		renderCallbackManager.unregister(hideSelf);
+		overlayManager.remove(fuelOverlay);
 		clientThread.invokeLater(() -> disable(null));
 	}
 
@@ -269,6 +281,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		wx = wv.getBaseX() * 128.0 + lp.getX();
 		wy = wv.getBaseY() * 128.0 + lp.getY();
 		air = vz = 0;
+		jetpack = jumpHeld = false;
+		fuel = FUEL;
 		pitch = 0;
 		seeded = false;
 		savedYaw = client.getCameraYawTarget();
@@ -282,7 +296,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		client.setDrawCallbacks(hook);
 		active = true;
 		lockMouse(config.lockMouse());
-		message("FPS mode on: WASD move, Shift run, Space jump, mouse looks. Backtick or Esc to leave.");
+		lockCheck = androidLock ? 60 : 0;
+		message("FPS mode on: WASD move, Shift run, Space jump (again in the air: jetpack), mouse looks. Backtick or Esc to leave.");
 		log.info("FPS mode on");
 	}
 
@@ -427,6 +442,10 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		double dt = Math.min((now - lastNanos) / 1e9, 0.1);
 		lastNanos = now;
 
+		if (lockCheck > 0 && --lockCheck == 0)
+		{
+			message(androidLocked() ? "Mouse locked." : "Mouse lock failed; drag to look around.");
+		}
 		look(dt);
 		move(dt);
 		updateEye(client.getTopLevelWorldView());
@@ -436,6 +455,18 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			// Keep the real camera facing the same way, so the game keeps the scene in front of us loaded.
 			client.setCameraYawTarget((int) Math.round(yawSign * yaw * UNITS) & 2047);
 			client.setCameraPitchTarget((int) Math.max(128, Math.min(383, Math.round(pitch * UNITS))));
+		}
+	}
+
+	private boolean androidLocked()
+	{
+		try
+		{
+			return isLocked != null && (boolean) isLocked.invoke(null);
+		}
+		catch (ReflectiveOperationException e)
+		{
+			return false;
 		}
 	}
 
@@ -479,11 +510,12 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			double rx = Math.cos(yaw), ry = Math.sin(yaw);
 			double step = (run ? RUN : WALK) * dt / Math.hypot(f, s);
 			double dx = (fx * f + rx * s) * step, dy = (fy * f + ry * s) * step;
-			if (canMove(wv, x, y, x + dx + Math.signum(dx) * RADIUS, y))
+			boolean over = air > WALL;
+			if (over || canMove(wv, x, y, x + dx + Math.signum(dx) * RADIUS, y))
 			{
 				x += dx;
 			}
-			if (canMove(wv, x, y, x, y + dy + Math.signum(dy) * RADIUS))
+			if (over || canMove(wv, x, y, x, y + dy + Math.signum(dy) * RADIUS))
 			{
 				y += dy;
 			}
@@ -492,18 +524,39 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		wx = baseX + Math.max(0, Math.min(maxX, x));
 		wy = baseY + Math.max(0, Math.min(maxY, y));
 
-		if (jump && air == 0)
+		boolean press = jump && !jumpHeld;
+		jumpHeld = jump;
+		if (press && air == 0)
 		{
 			vz = JUMP;
 		}
+		else if (press)
+		{
+			jetpack = fuel > 0; // second press in the air lights the jetpack
+		}
+		boolean thrust = jetpack && jump && fuel > 0;
+		if (thrust)
+		{
+			fuel = Math.max(0, fuel - dt);
+			vz = Math.min(MAX_RISE, vz + (THRUST - GRAVITY) * dt);
+		}
 		if (air > 0 || vz > 0)
 		{
-			vz -= GRAVITY * dt;
-			air = Math.max(0, air + vz * dt);
-			if (air == 0)
+			vz -= thrust ? 0 : GRAVITY * dt * (jetpack && vz < 0 ? 0.35 : 1); // jetpack lit: slow glide down
+			air = Math.min(MAX_AIR, Math.max(0, air + vz * dt));
+			if (air == MAX_AIR && vz > 0)
 			{
 				vz = 0;
 			}
+			if (air == 0)
+			{
+				vz = 0;
+				jetpack = false;
+			}
+		}
+		else if (fuel < FUEL)
+		{
+			fuel = Math.min(FUEL, fuel + dt * FUEL / REFUEL);
 		}
 	}
 
@@ -549,6 +602,41 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			return false;
 		}
 		return !(by < ay && ((a & CollisionDataFlag.BLOCK_MOVEMENT_SOUTH) != 0 || (b & CollisionDataFlag.BLOCK_MOVEMENT_NORTH) != 0));
+	}
+
+	private final class FuelOverlay extends net.runelite.client.ui.overlay.Overlay
+	{
+		FuelOverlay()
+		{
+			setPosition(net.runelite.client.ui.overlay.OverlayPosition.DYNAMIC);
+			setLayer(net.runelite.client.ui.overlay.OverlayLayer.ABOVE_WIDGETS);
+		}
+
+		@Override
+		public java.awt.Dimension render(java.awt.Graphics2D g)
+		{
+			if (!active)
+			{
+				return null;
+			}
+			int w = client.getViewportWidth(), h = client.getViewportHeight();
+			int cx = client.getViewportXOffset() + w / 2, cy = client.getViewportYOffset() + h / 2;
+			g.setColor(java.awt.Color.WHITE);
+			g.drawLine(cx - 6, cy, cx + 6, cy);
+			g.drawLine(cx, cy - 6, cx, cy + 6);
+			double f = fuel / FUEL;
+			if (f < 1 || jetpack)
+			{
+				int bw = 120, bx = cx - bw / 2, by = client.getViewportYOffset() + h - 30;
+				g.setColor(new java.awt.Color(0, 0, 0, 150));
+				g.fillRect(bx - 1, by - 1, bw + 2, 8);
+				g.setColor(f > 0.25 ? new java.awt.Color(255, 160, 40) : java.awt.Color.RED);
+				g.fillRect(bx, by, (int) (bw * f), 6);
+				g.setColor(java.awt.Color.WHITE);
+				g.drawString(String.format("Jetpack %.1fs", fuel), bx, by - 3);
+			}
+			return null;
+		}
 	}
 
 	private void message(String text)
