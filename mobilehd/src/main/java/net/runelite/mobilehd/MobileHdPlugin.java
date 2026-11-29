@@ -126,6 +126,12 @@ public class MobileHdPlugin extends Plugin
 	private void attach()
 	{
 		DrawCallbacks cb = client.getDrawCallbacks();
+		if (cb instanceof HookedCallbacks && cb != hook)
+		{
+			// Our own wrapper from an earlier run, put back by a wrapper above us (e.g. FPS Mode).
+			cb = ((HookedCallbacks) cb).gpu;
+			client.setDrawCallbacks(cb);
+		}
 		if (cb instanceof GpuPlugin)
 		{
 			hook = new HookedCallbacks(cb, this::postPass, this::preScene);
@@ -136,10 +142,40 @@ public class MobileHdPlugin extends Plugin
 			appliedScene = null;
 			clientThread.invokeLater(this::applyScene);
 		}
-		else if (cb != hook)
+		else if (!wraps(cb, hook))
 		{
 			hook = null;
 		}
+	}
+
+	/** Other plugins (FPS Mode) may wrap the callbacks above ours; they expose the next one as inner(). */
+	private static Object inner(Object cb)
+	{
+		if (cb instanceof HookedCallbacks)
+		{
+			return ((HookedCallbacks) cb).gpu;
+		}
+		try
+		{
+			return cb.getClass().getMethod("inner").invoke(cb);
+		}
+		catch (ReflectiveOperationException | RuntimeException e)
+		{
+			return null;
+		}
+	}
+
+	private static boolean wraps(Object cb, Object target)
+	{
+		for (int i = 0; i < 4 && cb != null && target != null; i++)
+		{
+			if (cb == target)
+			{
+				return true;
+			}
+			cb = inner(cb);
+		}
+		return false;
 	}
 
 	private void postPass()
@@ -179,6 +215,10 @@ public class MobileHdPlugin extends Plugin
 
 	private void preScene()
 	{
+		if (hook == null)
+		{
+			return;
+		}
 		try
 		{
 			ground.bind();
@@ -251,7 +291,11 @@ public class MobileHdPlugin extends Plugin
 	private void recompile() throws ReflectiveOperationException
 	{
 		DrawCallbacks cb = client.getDrawCallbacks();
-		Object gpu = cb instanceof HookedCallbacks ? ((HookedCallbacks) cb).gpu : cb;
+		Object gpu = cb;
+		for (int i = 0; i < 4 && gpu != null && !(gpu instanceof GpuPlugin); i++)
+		{
+			gpu = inner(gpu);
+		}
 		if (gpu instanceof GpuPlugin)
 		{
 			Method shutdown = GpuPlugin.class.getDeclaredMethod("shutdownProgram");
