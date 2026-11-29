@@ -217,12 +217,13 @@ public interface RSBuddyConfig extends Config
 		name = "Gem crab: potions",
 		description = "Which potions the Gem Crab Killer drinks: regular Strength potions only,"
 			+ " Super strength only, Either (super strength first, then regular), Ranging potions only,"
-			+ " or Divine ranging potions only. Lowest dose first.",
+			+ " Divine ranging potions only, or one Super attack and one Super strength dose after"
+			+ " every crawl through the cave. Lowest dose first.",
 		position = 14
 	)
 	default GemCrabPotionMode gemCrabPotionMode()
 	{
-		return GemCrabPotionMode.EITHER;
+		return GemCrabPotionMode.SUPER_COMBAT_AFTER_CRAWL;
 	}
 
 	@Range(

@@ -54,7 +54,9 @@ import net.runelite.rsbuddy.routine.RoutineContext;
 
 /**
  * Kills the Gemstone Crab (NPC 14779), then crawls through the nearby cave to
- * the crab's next spawn location, waits for it to appear, and repeats.
+ * the crab's next spawn location, waits for it to appear, and repeats. In
+ * SUPER_COMBAT_AFTER_CRAWL mode it drinks a Super attack and then a Super
+ * strength after each crawl, before attacking the crab.
  * <p>
  * Start the routine next to the crab or the cave. It never walks on its own
  * except for the walking the game does when a crab or the cave is clicked.
@@ -116,7 +118,8 @@ public final class GemCrabKillerRoutine extends Routine
 		CRAB,
 		CAVE,
 		LEVEL_UP,
-		POTION
+		POTION,
+		BOOST
 	}
 
 	/** Default: drink another strength potion once the boost has dropped to this. */
@@ -150,6 +153,19 @@ public final class GemCrabKillerRoutine extends Routine
 		ItemID._4DOSERANGERSPOTION   // Ranging potion(4) 2444
 	};
 
+	/** Super attack potions, lowest dose first. */
+	private static final int[] SUPER_ATTACK = {
+		ItemID._1DOSE2ATTACK,  // Super attack(1) 149
+		ItemID._2DOSE2ATTACK,  // Super attack(2) 147
+		ItemID._3DOSE2ATTACK,  // Super attack(3) 145
+		ItemID._4DOSE2ATTACK   // Super attack(4) 2436
+	};
+	/** Drinks after each crawl in SUPER_COMBAT_AFTER_CRAWL mode, in this order. */
+	private static final Skill[] BOOST_SKILLS = {Skill.ATTACK, Skill.STRENGTH};
+	private static final int[][] BOOST_POTIONS = {SUPER_ATTACK, SUPER_STRENGTH};
+	/** Clicks per post-crawl drink before skipping it. */
+	private static final int BOOST_CLICK_LIMIT = 3;
+
 	/** Divine ranging potions, lowest dose first. */
 	private static final int[] DIVINE_RANGING_POTIONS = {
 		ItemID._1DOSEDIVINERANGE,  // Divine ranging potion(1) 23742
@@ -168,7 +184,8 @@ public final class GemCrabKillerRoutine extends Routine
 		SUPER_STRENGTH(Skill.STRENGTH),
 		EITHER(Skill.STRENGTH),
 		RANGING(Skill.RANGED),
-		DIVINE_RANGING(Skill.RANGED);
+		DIVINE_RANGING(Skill.RANGED),
+		SUPER_COMBAT_AFTER_CRAWL(Skill.STRENGTH);
 
 		private final Skill skill;
 
@@ -184,6 +201,7 @@ public final class GemCrabKillerRoutine extends Routine
 		FIGHT,
 		GO_TO_CAVE,
 		CRAWLING,
+		DRINK_BOOSTS,
 		WAIT_FOR_SPAWN
 	}
 
@@ -219,6 +237,10 @@ public final class GemCrabKillerRoutine extends Routine
 	private long nextSkillCheckAt;
 	private long skillHoverUntil;
 	private int skillTabClicks;
+	private int boostStep;
+	private int boostClicks;
+	private int boostWaitTicks;
+	private int boostBefore;
 
 	private final PotionMode potionMode;
 	private final int boostMin;
@@ -321,6 +343,10 @@ public final class GemCrabKillerRoutine extends Routine
 		nextSkillCheckAt = System.nanoTime() + randomDelayNanos(SKILL_CHECK_MIN_MS, SKILL_CHECK_MAX_MS);
 		skillHoverUntil = 0;
 		skillTabClicks = 0;
+		boostStep = 0;
+		boostClicks = 0;
+		boostWaitTicks = 0;
+		boostBefore = 0;
 		setStatus("Ready");
 	}
 
@@ -381,6 +407,9 @@ public final class GemCrabKillerRoutine extends Routine
 			case CRAWLING:
 				crawling(context);
 				break;
+			case DRINK_BOOSTS:
+				drinkBoosts(context);
+				break;
 			case WAIT_FOR_SPAWN:
 				waitForSpawn(context);
 				break;
@@ -423,7 +452,15 @@ public final class GemCrabKillerRoutine extends Routine
 		{
 			return;
 		}
-		if (isDue(Action.CAVE))
+		if (isDue(Action.BOOST))
+		{
+			if (state == State.DRINK_BOOSTS && boostWaitTicks == 0)
+			{
+				drinkBoosts(context);
+			}
+			cancelIfStillDue(Action.BOOST);
+		}
+		else if (isDue(Action.CAVE))
 		{
 			if (state == State.GO_TO_CAVE)
 			{
@@ -906,6 +943,15 @@ public final class GemCrabKillerRoutine extends Routine
 				: crawlStarted ? "moved and settled at " + location : "crawl time cap reached";
 			crawlStartLocation = null;
 			waitTicks = 0;
+			if (potionMode == PotionMode.SUPER_COMBAT_AFTER_CRAWL)
+			{
+				boostStep = 0;
+				boostClicks = 0;
+				boostWaitTicks = 0;
+				setState(State.DRINK_BOOSTS, "crawl complete: " + reason);
+				setStatus("Drinking super attack");
+				return;
+			}
 			setState(State.WAIT_FOR_SPAWN, "crawl complete: " + reason);
 			setStatus("Waiting for crab to spawn");
 			return;
@@ -923,6 +969,112 @@ public final class GemCrabKillerRoutine extends Routine
 		}
 
 		setStatus("Crawling through cave");
+	}
+
+	/**
+	 * After a crawl: drinks one Super attack, then one Super strength, each
+	 * click behind its own random delay, then waits for (and attacks) the crab.
+	 * A drink counts once its boost rises; a missing potion is skipped.
+	 */
+	private void drinkBoosts(RoutineContext context)
+	{
+		Client client = context.getClient();
+		if (boostStep >= BOOST_SKILLS.length)
+		{
+			waitTicks = 0;
+			setState(State.WAIT_FOR_SPAWN, "post-crawl drinks done");
+			setStatus("Waiting for crab to spawn");
+			return;
+		}
+		Skill skill = BOOST_SKILLS[boostStep];
+		String name = skill == Skill.ATTACK ? "super attack" : "super strength";
+		int boost = client.getBoostedSkillLevel(skill) - client.getRealSkillLevel(skill);
+		if (boostWaitTicks > 0)
+		{
+			if (boost > boostBefore)
+			{
+				log.info("[GemCrab] {} drunk (boost +{})", name, boost);
+				potionInfo = name + " confirmed (+" + boost + ")";
+				nextBoost();
+			}
+			else if (--boostWaitTicks == 0 && boostClicks >= BOOST_CLICK_LIMIT)
+			{
+				log.info("[GemCrab] {} did not apply after {} clicks, skipping", name, boostClicks);
+				nextBoost();
+			}
+			return;
+		}
+
+		Inventory inventory = context.getInventory();
+		int slot = findSlot(inventory, BOOST_POTIONS[boostStep]);
+		if (slot < 0)
+		{
+			log.info("[GemCrab] no {} in inventory, skipping", name);
+			potionInfo = "no " + name + " in inventory";
+			nextBoost();
+			return;
+		}
+		GameInput input = context.getInput();
+		if (client.isMenuOpen())
+		{
+			input.closeMenu();
+			return;
+		}
+		if (input.isBusy() || input.isCameraBusy())
+		{
+			return;
+		}
+		if (!actionDelayDone(Action.BOOST))
+		{
+			setStatus("Drinking " + name + " (delay)");
+			return;
+		}
+		// The potion slot has no widget until the inventory tab is open.
+		if (!inventory.isOpen())
+		{
+			if (inventory.open())
+			{
+				setStatus("Opening inventory");
+			}
+			return;
+		}
+		Widget widget = inventory.getSlotWidget(slot);
+		if (widget == null || widget.isHidden() || widget.getBounds() == null || widget.getBounds().isEmpty())
+		{
+			return;
+		}
+		// Drink is the potion's left-click option.
+		if (input.click(widget))
+		{
+			++boostClicks;
+			++potionsDrunk;
+			boostBefore = boost;
+			boostWaitTicks = DRINK_TIMEOUT_TICKS;
+			potionInfo = "clicked " + name + " (slot " + slot + ")";
+			log.info("[GemCrab] clicked {} in slot {}", name, slot);
+			setStatus("Drinking " + name);
+		}
+	}
+
+	private void nextBoost()
+	{
+		++boostStep;
+		boostClicks = 0;
+		boostWaitTicks = 0;
+		actionReadyAt.remove(Action.BOOST);
+	}
+
+	private static int findSlot(Inventory inventory, int[] ids)
+	{
+		for (int id : ids)
+		{
+			int slot = inventory.findSlot(id);
+			if (slot >= 0)
+			{
+				return slot;
+			}
+		}
+		return -1;
 	}
 
 	/**
@@ -1034,6 +1186,10 @@ public final class GemCrabKillerRoutine extends Routine
 		Skill skill = potionMode.skill;
 		int boost = client.getBoostedSkillLevel(skill) - client.getRealSkillLevel(skill);
 		lastBoost = boost;
+		if (potionMode == PotionMode.SUPER_COMBAT_AFTER_CRAWL)
+		{
+			return;
+		}
 
 		if (drinkWaitTicks > 0)
 		{

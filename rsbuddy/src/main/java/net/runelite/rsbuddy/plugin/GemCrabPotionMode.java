@@ -33,7 +33,8 @@ public enum GemCrabPotionMode
 	SUPER_STRENGTH("Super strength"),
 	EITHER("Either (prefer super)"),
 	RANGING("Ranging potion"),
-	DIVINE_RANGING("Divine ranging potion");
+	DIVINE_RANGING("Divine ranging potion"),
+	SUPER_COMBAT_AFTER_CRAWL("Super attack + super strength after each crawl");
 
 	private final String label;
 

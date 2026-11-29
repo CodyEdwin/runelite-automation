@@ -249,7 +249,8 @@ public final class RoutineLibrary
 	private static void gemCrab(RoutineSettingsForm form)
 	{
 		form.addCombo("Potions",
-			"Regular strength, super strength, either (super first), ranging, or divine ranging potions.",
+			"Regular strength, super strength, either (super first), ranging, divine ranging,"
+				+ " or super attack + super strength after each crawl.",
 			GemCrabPotionMode.values(), "gemCrabPotionMode", form.config()::gemCrabPotionMode);
 		form.addSpinnerRange("Re-drink at boost (min / max)",
 			"Each drink happens once the Strength or Ranged boost drops to a random value between min and max.",
