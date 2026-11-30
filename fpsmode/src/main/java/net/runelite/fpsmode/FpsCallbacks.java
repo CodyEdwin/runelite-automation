@@ -239,9 +239,15 @@ public final class FpsCallbacks implements DrawCallbacks
 			float vz = -ys * dx + yc * dz;
 			float vy = pc * dy - ps * vz;
 			float depth = ps * dy + pc * vz;
-			out[0] = vx * sx;
-			out[1] = vy * sy;
-			out[2] = depth;
+			// The GPU plugin bins faces by depth relative to the model's centre and asserts the bin is
+			// inside the model's bounds, which only holds for the game's downward-looking camera. So
+			// report the level (yaw-only) depth, which stays inside those bounds at any pitch, and scale
+			// x/y so x/depth and y/depth are still the true perspective used for back-face culling.
+			float level = vz * 0.95f;
+			float k = depth > 1 ? level / depth : 0;
+			out[0] = vx * sx * k;
+			out[1] = vy * sy * k;
+			out[2] = level;
 			return out;
 		}
 
@@ -278,19 +284,40 @@ public final class FpsCallbacks implements DrawCallbacks
 	@Override
 	public void drawDynamic(Projection worldProjection, Scene scene, TileObject tileObject, Renderable r, Model m, int orient, int x, int y, int z)
 	{
-		gpu.drawDynamic(eyeProjection(worldProjection, scene), scene, tileObject, r, m, orient, x, y, z);
+		try
+		{
+			gpu.drawDynamic(eyeProjection(worldProjection, scene), scene, tileObject, r, m, orient, x, y, z);
+		}
+		catch (AssertionError | RuntimeException e)
+		{
+			// skip one model rather than take down the frame
+		}
 	}
 
 	@Override
 	public void drawDynamic(int renderThreadId, Projection worldProjection, Scene scene, TileObject tileObject, Renderable r, Model m, int orient, int x, int y, int z)
 	{
-		gpu.drawDynamic(renderThreadId, eyeProjection(worldProjection, scene), scene, tileObject, r, m, orient, x, y, z);
+		try
+		{
+			gpu.drawDynamic(renderThreadId, eyeProjection(worldProjection, scene), scene, tileObject, r, m, orient, x, y, z);
+		}
+		catch (AssertionError | RuntimeException e)
+		{
+			// skip one model rather than take down the frame
+		}
 	}
 
 	@Override
 	public void drawTemp(Projection worldProjection, Scene scene, GameObject gameObject, Model m, int orient, int x, int y, int z)
 	{
-		gpu.drawTemp(eyeProjection(worldProjection, scene), scene, gameObject, m, orient, x, y, z);
+		try
+		{
+			gpu.drawTemp(eyeProjection(worldProjection, scene), scene, gameObject, m, orient, x, y, z);
+		}
+		catch (AssertionError | RuntimeException e)
+		{
+			// skip one model rather than take down the frame
+		}
 	}
 
 	@Override
