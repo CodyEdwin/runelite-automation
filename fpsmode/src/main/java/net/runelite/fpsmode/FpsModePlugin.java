@@ -91,6 +91,10 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	private net.runelite.client.plugins.PluginManager pluginManager;
 
 	private final FuelOverlay fuelOverlay = new FuelOverlay();
+	private ShooterGame game;
+	private volatile boolean mouseFire;
+	private volatile float[] eyeCam;
+	private Method lockedButtons;
 	private final java.util.List<net.runelite.client.ui.overlay.Overlay> hiddenOverlays = new java.util.ArrayList<>();
 	private int baseGpuFlags = -1;
 
@@ -191,6 +195,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	{
 		if (active)
 		{
+			int n = game.guns.length, d = e.getWheelRotation() > 0 ? 1 : -1;
+			clientThread.invokeLater(() -> game.selectGun((game.gun + d + n) % n));
 			e.consume();
 		}
 		return e;
@@ -210,11 +216,13 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			Class<?> input = Class.forName(ANDROID_INPUT, false, ClassLoader.getSystemClassLoader());
 			takeDelta = input.getMethod("takePointerDelta");
 			isLocked = input.getMethod("isPointerLocked");
+			lockedButtons = input.getMethod("pointerButtons");
 		}
 		catch (ReflectiveOperationException | LinkageError e)
 		{
 			takeDelta = null; // desktop, or an app without the pointer lock
 		}
+		game = new ShooterGame(client);
 		keyManager.registerKeyListener(this);
 		mouseManager.registerMouseListener(mouse);
 		mouseManager.registerMouseWheelListener(wheel);
@@ -237,6 +245,10 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	{
 		if (active)
 		{
+			if (e.getButton() == MouseEvent.BUTTON1 && e.getID() != MouseEvent.MOUSE_CLICKED)
+			{
+				mouseFire = e.getID() == MouseEvent.MOUSE_PRESSED;
+			}
 			lastX = Integer.MIN_VALUE;
 			e.consume();
 		}
@@ -305,10 +317,12 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			client.setGpuFlags(baseGpuFlags | DrawCallbacks.ZBUF_ZONE_FRUSTUM_CHECK);
 		}
 		hideOverlays();
+		mouseFire = false;
+		game.start();
 		active = true;
 		lockMouse(config.lockMouse());
 		lockCheck = androidLock ? 60 : 0;
-		message("FPS mode on: WASD move, Shift run, Space jump (again in the air: jetpack), mouse looks. Backtick or Esc to leave.");
+		message("FPS mode on: WASD move, Shift run, Space jump (again in the air: jetpack), mouse looks, click shoots, 1-4 or wheel switch guns, R reloads. Backtick or Esc to leave.");
 		log.info("FPS mode on");
 	}
 
@@ -319,6 +333,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			return;
 		}
 		active = false;
+		game.stop();
+		eyeCam = null;
 		if (client.getDrawCallbacks() == hook)
 		{
 			client.setDrawCallbacks(hook.gpu);
@@ -495,6 +511,12 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		camera[heightIsY ? 2 : 1] = ly;
 		camera[3] = (float) (radians ? pitch : pitch * UNITS);
 		camera[4] = (float) (radians ? yaw : yaw * UNITS);
+		eyeCam = new float[]{camera[0], camera[1], camera[2], (float) pitch, (float) yaw};
+		if (hook != null)
+		{
+			hook.sortPitch = (int) Math.round(pitch * UNITS);
+			hook.sortYaw = (int) Math.round(yawSign * yaw * UNITS) & 2047;
+		}
 	}
 
 	private static double angle(double a)
@@ -524,6 +546,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		{
 			hook = null; // the GPU plugin restarted or stopped and dropped our wrapper
 			active = false;
+			game.stop();
+			eyeCam = null;
 			lockMouse(false);
 			message("FPS mode off: the GPU plugin changed.");
 			return;
@@ -543,12 +567,31 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		look(dt);
 		move(dt);
 		updateEye(client.getTopLevelWorldView());
+		boolean trigger = mouseFire || (androidLock && (lockedButtonsDown() & 1) != 0);
+		if (game.update(dt, client.getTopLevelWorldView(), wx, wy, eyeHeight, air, yaw, pitch, trigger, fwd || back || left || right))
+		{
+			int sc = game.score, k = game.kills;
+			disable("You died! Score " + sc + ", kills " + k + ". Press backtick to play again.");
+			return;
+		}
 
 		if (seeded)
 		{
 			// Keep the real camera facing the same way, so the game keeps the scene in front of us loaded.
 			client.setCameraYawTarget((int) Math.round(yawSign * yaw * UNITS) & 2047);
 			client.setCameraPitchTarget((int) Math.max(128, Math.min(383, Math.round(pitch * UNITS))));
+		}
+	}
+
+	private int lockedButtonsDown()
+	{
+		try
+		{
+			return lockedButtons == null ? 0 : (int) lockedButtons.invoke(null);
+		}
+		catch (ReflectiveOperationException e)
+		{
+			return 0;
 		}
 	}
 
@@ -661,7 +704,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	}
 
 	/** Same rules as walking: blocked tiles and walls between tiles stop you. */
-	private static boolean canMove(WorldView wv, double x0, double y0, double x1, double y1)
+	static boolean canMove(WorldView wv, double x0, double y0, double x1, double y1)
 	{
 		int ax = (int) x0 >> 7, ay = (int) y0 >> 7, bx = (int) x1 >> 7, by = (int) y1 >> 7;
 		if (ax == bx && ay == by)
@@ -714,10 +757,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 				return null;
 			}
 			int w = client.getViewportWidth(), h = client.getViewportHeight();
-			int cx = client.getViewportXOffset() + w / 2, cy = client.getViewportYOffset() + h / 2;
-			g.setColor(java.awt.Color.WHITE);
-			g.drawLine(cx - 6, cy, cx + 6, cy);
-			g.drawLine(cx, cy - 6, cx, cy + 6);
+			int cx = client.getViewportXOffset() + w / 2;
+			game.render(g, eyeCam, heightIsY);
 			double f = fuel / FUEL;
 			if (f < 1 || jetpack)
 			{
@@ -742,7 +783,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	public void keyTyped(KeyEvent e)
 	{
 		char c = e.getKeyChar();
-		if (c == '`' || active && "wasdWASD ".indexOf(c) >= 0)
+		if (c == '`' || active && "wasdWASDrR1234 ".indexOf(c) >= 0)
 		{
 			e.consume();
 		}
@@ -772,6 +813,19 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			return;
 		}
 		run = e.isShiftDown();
+		if (code >= KeyEvent.VK_1 && code <= KeyEvent.VK_4)
+		{
+			e.consume();
+			int i = code - KeyEvent.VK_1;
+			clientThread.invokeLater(() -> game.selectGun(i));
+			return;
+		}
+		if (code == KeyEvent.VK_R)
+		{
+			e.consume();
+			clientThread.invokeLater(game::reload);
+			return;
+		}
 		if (setKey(code, true))
 		{
 			e.consume();
