@@ -87,7 +87,12 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	@Inject
 	private net.runelite.client.ui.overlay.OverlayManager overlayManager;
 
+	@Inject
+	private net.runelite.client.plugins.PluginManager pluginManager;
+
 	private final FuelOverlay fuelOverlay = new FuelOverlay();
+	private final java.util.List<net.runelite.client.ui.overlay.Overlay> hiddenOverlays = new java.util.ArrayList<>();
+	private int baseGpuFlags = -1;
 
 	private volatile boolean active;
 	private volatile boolean fwd, back, left, right, run, jump, turnL, turnR, lookU, lookD;
@@ -294,6 +299,12 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		updateEye(wv);
 		hook = new FpsCallbacks(inner, this::applyEye);
 		client.setDrawCallbacks(hook);
+		baseGpuFlags = gpuFlags(inner);
+		if (baseGpuFlags != -1)
+		{
+			client.setGpuFlags(baseGpuFlags | DrawCallbacks.ZBUF_ZONE_FRUSTUM_CHECK);
+		}
+		hideOverlays();
 		active = true;
 		lockMouse(config.lockMouse());
 		lockCheck = androidLock ? 60 : 0;
@@ -313,6 +324,12 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			client.setDrawCallbacks(hook.gpu);
 		}
 		hook = null;
+		if (baseGpuFlags != -1)
+		{
+			client.setGpuFlags(baseGpuFlags);
+			baseGpuFlags = -1;
+		}
+		showOverlays();
 		lockMouse(false);
 		if (seeded)
 		{
@@ -324,6 +341,83 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			message(why);
 		}
 		log.info("FPS mode off");
+	}
+
+	// Scene overlays are drawn from the regular camera, so they'd float in the wrong place.
+	private void hideOverlays()
+	{
+		hiddenOverlays.clear();
+		overlayManager.removeIf(o ->
+		{
+			net.runelite.client.ui.overlay.OverlayLayer l = o.getLayer();
+			if (o != fuelOverlay && (l == net.runelite.client.ui.overlay.OverlayLayer.ABOVE_SCENE
+				|| l == net.runelite.client.ui.overlay.OverlayLayer.UNDER_WIDGETS))
+			{
+				hiddenOverlays.add(o);
+				return true;
+			}
+			return false;
+		});
+	}
+
+	private void showOverlays()
+	{
+		for (net.runelite.client.ui.overlay.Overlay o : hiddenOverlays)
+		{
+			Plugin owner = o.getPlugin();
+			if (owner == null || pluginManager.isPluginEnabled(owner))
+			{
+				overlayManager.add(o);
+			}
+		}
+		hiddenOverlays.clear();
+	}
+
+	// Rebuilds the GPU plugin's flags so the client can be told to ask us which zones to draw.
+	private static int gpuFlags(Object cb)
+	{
+		for (int i = 0; i < 8 && cb != null; i++)
+		{
+			if (cb instanceof net.runelite.client.plugins.gpu.GpuPlugin)
+			{
+				try
+				{
+					java.lang.reflect.Field f = cb.getClass().getDeclaredField("config");
+					f.setAccessible(true);
+					net.runelite.client.plugins.gpu.GpuPluginConfig c = (net.runelite.client.plugins.gpu.GpuPluginConfig) f.get(cb);
+					int threads = Math.min(Runtime.getRuntime().availableProcessors() - 1, c.numThreads());
+					return DrawCallbacks.GPU
+						| (c.removeVertexSnapping() ? DrawCallbacks.NO_VERTEX_SNAPPING : 0)
+						| DrawCallbacks.ZBUF
+						| DrawCallbacks.RENDER_THREADS(threads);
+				}
+				catch (ReflectiveOperationException | RuntimeException e)
+				{
+					log.warn("FpsMode: can't read GPU flags", e);
+					return -1;
+				}
+			}
+			Object next = null;
+			try
+			{
+				next = cb.getClass().getMethod("inner").invoke(cb);
+			}
+			catch (ReflectiveOperationException | RuntimeException e)
+			{
+				try
+				{
+					java.lang.reflect.Field f = cb.getClass().getDeclaredField("gpu");
+					f.setAccessible(true);
+					next = f.get(cb);
+				}
+				catch (ReflectiveOperationException | RuntimeException e2)
+				{
+					// not a wrapper
+				}
+			}
+			cb = next;
+		}
+		return -1;
 	}
 
 	private void lockMouse(boolean on)

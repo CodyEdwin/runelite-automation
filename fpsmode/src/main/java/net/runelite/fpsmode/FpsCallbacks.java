@@ -111,7 +111,8 @@ public final class FpsCallbacks implements DrawCallbacks
 	@Override
 	public boolean zoneInFrustum(int zoneX, int zoneZ, int maxY, int minY)
 	{
-		return gpu.zoneInFrustum(zoneX, zoneZ, maxY, minY);
+		// Only asked while FPS mode sets ZBUF_ZONE_FRUSTUM_CHECK: draw every loaded zone.
+		return true;
 	}
 
 	@Override
