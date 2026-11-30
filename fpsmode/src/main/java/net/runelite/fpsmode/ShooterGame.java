@@ -415,7 +415,7 @@ final class ShooterGame
 			e.x = baseX + (tx << 7) + 64;
 			e.y = baseY + (ty << 7) + 64;
 			e.hp = k.hp;
-			e.height = Math.max(120, m.getModelHeight());
+			e.height = modelHeight(m);
 			e.obj = client.createRuneLiteObject();
 			e.obj.setModel(m);
 			e.obj.setLocation(new LocalPoint(tx << 7 | 64, ty << 7 | 64, wv), wv.getPlane());
@@ -424,6 +424,19 @@ final class ShooterGame
 			enemies.add(e);
 			return;
 		}
+	}
+
+	/** Height of the model's top above its base (the model's heights are negative upward). */
+	private static int modelHeight(Model m)
+	{
+		float[] ys = m.getVerticesY();
+		int n = Math.min(m.getVerticesCount(), ys == null ? 0 : ys.length);
+		float top = 0;
+		for (int i = 0; i < n; i++)
+		{
+			top = Math.min(top, ys[i]);
+		}
+		return Math.max(80, Math.min(400, (int) -top));
 	}
 
 	/** Starts {@code anim} unless it is already playing; returns its length in seconds. */
