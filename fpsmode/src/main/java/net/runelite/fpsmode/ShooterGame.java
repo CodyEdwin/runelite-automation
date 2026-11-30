@@ -12,14 +12,19 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import net.runelite.api.Actor;
 import net.runelite.api.Animation;
 import net.runelite.api.Client;
 import net.runelite.api.CollisionData;
 import net.runelite.api.CollisionDataFlag;
+import net.runelite.api.Hitsplat;
+import net.runelite.api.HitsplatID;
 import net.runelite.api.Model;
 import net.runelite.api.ModelData;
+import net.runelite.api.NPC;
 import net.runelite.api.NPCComposition;
 import net.runelite.api.Perspective;
+import net.runelite.api.Player;
 import net.runelite.api.RuneLiteObject;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
@@ -37,13 +42,14 @@ final class ShooterGame
 	private static final class Kind
 	{
 		final String name;
-		final int npc, walk, attack, death, hp, damage;
+		final int npc, ready, walk, attack, death, hp, damage;
 		final double speed;
 
-		Kind(String name, int npc, int walk, int attack, int death, int hp, double speed, int damage)
+		Kind(String name, int npc, int ready, int walk, int attack, int death, int hp, double speed, int damage)
 		{
 			this.name = name;
 			this.npc = npc;
+			this.ready = ready;
 			this.walk = walk;
 			this.attack = attack;
 			this.death = death;
@@ -54,8 +60,11 @@ final class ShooterGame
 	}
 
 	private static final Kind[] KINDS = {
-		new Kind("Zombie", NpcID.ZOMBIE_UNARMED, AnimationID.ZOMBIE_WALK, AnimationID.ZOMBIE_ATTACK, AnimationID.ZOMBIE_DEATH, 100, 230, 9),
-		new Kind("Skeleton", NpcID.SKELETON_UNARMED, AnimationID.SKELETON_WALK, AnimationID.SKELETON_ATTACK, AnimationID.SKELETON_DEATH, 70, 330, 7),
+		// The animations these NPCs use in the cache (stand/walk from their definitions).
+		new Kind("Zombie", NpcID.ZOMBIE_UNARMED, AnimationID.ZOMBIE_UPDATE_READY_NORMAL, AnimationID.ZOMBIE_UPDATE_WALK_NORMAL,
+			AnimationID.ZOMBIE_UPDATE_ATTACK_NORMAL, AnimationID.ZOMBIE_UPDATE_DEATH_NORMAL, 100, 230, 9),
+		new Kind("Skeleton", NpcID.SKELETON_UNARMED, AnimationID.SKELETON_UPDATE_READY, AnimationID.SKELETON_UPDATE_WALK_SHIELD,
+			AnimationID.SKELETON_UPDATE_ATTACK_WEAPON, AnimationID.SKELETON_UPDATE_DEATH, 70, 330, 7),
 	};
 
 	static final class Gun
@@ -88,7 +97,18 @@ final class ShooterGame
 		double x, y;      // world units
 		int hp, height;
 		double attackCd = 0.8, animT, dyingT = -1;
+		int anim = -1;
 	}
+
+	private static final class Splat
+	{
+		Actor actor;
+		Enemy enemy;
+		int amount, type, slot;
+		double t = 1.2;
+	}
+
+	private final List<Splat> splats = new ArrayList<>();
 
 	private final Client client;
 	private final Random rnd = new Random();
@@ -128,6 +148,7 @@ final class ShooterGame
 			e.obj.setActive(false);
 		}
 		enemies.clear();
+		splats.clear();
 		best = Math.max(best, score);
 	}
 
@@ -231,8 +252,13 @@ final class ShooterGame
 				continue;
 			}
 			double dx = ex - e.x, dy = ey - e.y, dist = Math.hypot(dx, dy);
+			e.animT -= dt;
 			if (dist > REACH)
 			{
+				if (e.animT <= 0)
+				{
+					play(e, e.kind.walk, true);
+				}
 				double step = e.kind.speed * dt / dist;
 				double mx = dx * step, my = dy * step;
 				if (FpsModePlugin.canMove(wv, lx, ly, lx + mx + Math.signum(mx) * 40, ly))
@@ -247,18 +273,25 @@ final class ShooterGame
 			else if (air < 170 && (e.attackCd -= dt) <= 0)
 			{
 				e.attackCd = 1.6;
-				play(e, e.kind.attack, false);
-				e.animT = 0.9;
+				e.animT = play(e, e.kind.attack, true);
 				health -= e.kind.damage + rnd.nextInt(5);
 				hurt = 0.45;
 				client.playSoundEffect(SoundEffectID.SWORD_HIT2);
 			}
-			if (e.animT > 0 && (e.animT -= dt) <= 0)
+			else if (e.animT <= 0)
 			{
-				play(e, e.kind.walk, true);
+				play(e, e.kind.ready, true);
 			}
 			e.obj.setLocation(new LocalPoint((int) (e.x - baseX), (int) (e.y - baseY), wv), wv.getPlane());
 			e.obj.setOrientation((int) Math.round(Math.atan2(-dx, -dy) * 2048 / (2 * Math.PI)) & 2047);
+		}
+		for (Iterator<Splat> it = splats.iterator(); it.hasNext(); )
+		{
+			Splat sp = it.next();
+			if ((sp.t -= dt) <= 0 || (sp.enemy != null && !enemies.contains(sp.enemy)))
+			{
+				it.remove();
+			}
 		}
 		return health <= 0;
 	}
@@ -304,13 +337,19 @@ final class ShooterGame
 		{
 			return;
 		}
+		int dealt = Math.min(Math.max(0, target.hp), head ? damage * 2 : damage);
 		target.hp -= head ? damage * 2 : damage;
+		Splat sp = new Splat();
+		sp.enemy = target;
+		sp.amount = dealt;
+		sp.type = HitsplatID.DAMAGE_ME;
+		addSplat(sp);
 		hitMark = 0.18;
 		headMark = head;
 		if (target.hp <= 0)
 		{
-			target.dyingT = 1.8;
-			play(target, target.kind.death, false);
+			// Non-looping: the object hides itself when the death animation ends.
+			target.dyingT = play(target, target.kind.death, false) + 0.2;
 			kills++;
 			score += head ? 150 : 100;
 			client.playSoundEffect(SoundEffectID.CRUMBLE_HIT);
@@ -387,14 +426,63 @@ final class ShooterGame
 		}
 	}
 
+	/** Starts {@code anim} unless it is already playing; returns its length in seconds. */
 	@SuppressWarnings("deprecation")
-	private void play(Enemy e, int anim, boolean loop)
+	private double play(Enemy e, int anim, boolean loop)
 	{
 		Animation a = client.loadAnimation(anim);
+		double len = 0.9;
 		if (a != null)
 		{
-			e.obj.setAnimation(a);
-			e.obj.setShouldLoop(loop);
+			int[] fl = a.getFrameLengths();
+			if (fl != null && fl.length > 0)
+			{
+				int c = 0;
+				for (int f : fl)
+				{
+					c += f;
+				}
+				len = c * 0.02;
+			}
+			if (e.anim != anim || !loop)
+			{
+				e.anim = anim;
+				e.obj.setAnimation(a);
+				e.obj.setShouldLoop(loop);
+			}
+		}
+		return len;
+	}
+
+	/** A game hitsplat on a real NPC or player, redrawn from the FPS eye. */
+	void addHitsplat(Actor actor, Hitsplat h)
+	{
+		if (actor == null || h == null || actor == client.getLocalPlayer())
+		{
+			return;
+		}
+		Splat sp = new Splat();
+		sp.actor = actor;
+		sp.amount = h.getAmount();
+		sp.type = h.getHitsplatType();
+		addSplat(sp);
+	}
+
+	private void addSplat(Splat sp)
+	{
+		int n = 0;
+		for (Splat o : splats)
+		{
+			if (o.actor == sp.actor && o.enemy == sp.enemy)
+			{
+				n++;
+			}
+		}
+		sp.slot = n % 4;
+		splats.add(sp);
+		if (splats.size() > 60)
+		{
+			splats.remove(0);
 		}
 	}
 
@@ -450,24 +538,32 @@ final class ShooterGame
 			Mat4.mul(m, Mat4.rotateY(cam[4]));
 			Mat4.mul(m, Mat4.translate(-cam[0], -cam[1], -cam[2]));
 			double baseX = wv.getBaseX() * 128.0, baseY = wv.getBaseY() * 128.0;
+			int plane = wv.getPlane();
+			// Real NPCs and players: the game's own health bars are hidden in FPS mode, redraw them here.
+			for (NPC n : wv.npcs())
+			{
+				actorBar(g, m, heightIsY, n, plane, ox, oy, vw, vh);
+			}
+			for (Player pl : wv.players())
+			{
+				if (pl != client.getLocalPlayer())
+				{
+					actorBar(g, m, heightIsY, pl, plane, ox, oy, vw, vh);
+				}
+			}
 			for (Enemy e : enemies)
 			{
 				if (e.dyingT >= 0)
 				{
 					continue;
 				}
-				float lx = (float) (e.x - baseX), ly = (float) (e.y - baseY);
-				float h = (float) (ground(wv, e.x, e.y) - e.height - 30);
-				float vx = lx, vy = heightIsY ? h : ly, vz = heightIsY ? ly : h;
-				float cx = m[0] * vx + m[4] * vy + m[8] * vz + m[12];
-				float cy = m[1] * vx + m[5] * vy + m[9] * vz + m[13];
-				float cw = m[3] * vx + m[7] * vy + m[11] * vz + m[15];
-				if (cw <= 1)
+				int[] p = toScreen(m, heightIsY, (float) (e.x - baseX), (float) (e.y - baseY),
+					(float) (ground(wv, e.x, e.y) - e.height - 30), ox, oy, vw, vh);
+				if (p == null)
 				{
 					continue;
 				}
-				int sx = ox + (int) ((cx / cw + 1) * vw / 2), sy = oy + (int) ((1 - cy / cw) * vh / 2);
-				int bw = 46, bx = sx - bw / 2;
+				int bw = 46, bx = p[0] - bw / 2, sy = p[1];
 				g.setColor(new Color(20, 0, 30, 200));
 				g.fillRect(bx - 2, sy - 2, bw + 4, 9);
 				g.setColor(new Color(90, 0, 60));
@@ -476,6 +572,32 @@ final class ShooterGame
 				g.fillRect(bx, sy, bw * Math.max(0, e.hp) / e.kind.hp, 5);
 				g.setColor(new Color(255, 230, 120));
 				g.drawRect(bx - 2, sy - 2, bw + 3, 8);
+			}
+			for (Splat sp : splats)
+			{
+				float lx, ly, h;
+				if (sp.enemy != null)
+				{
+					lx = (float) (sp.enemy.x - baseX);
+					ly = (float) (sp.enemy.y - baseY);
+					h = (float) (ground(wv, sp.enemy.x, sp.enemy.y) - sp.enemy.height / 2.0);
+				}
+				else
+				{
+					LocalPoint lp = sp.actor.getLocalLocation();
+					if (lp == null || sp.actor.getWorldView() != wv)
+					{
+						continue;
+					}
+					lx = lp.getX();
+					ly = lp.getY();
+					h = Perspective.getTileHeight(client, lp, plane) - sp.actor.getLogicalHeight() / 2f;
+				}
+				int[] p = toScreen(m, heightIsY, lx, ly, h, ox, oy, vw, vh);
+				if (p != null)
+				{
+					drawSplat(g, sp, p[0], p[1]);
+				}
 			}
 		}
 
@@ -530,6 +652,92 @@ final class ShooterGame
 		g.fillRect(cx - sw / 2 - 6, oy + 34, sw + 12, 22);
 		g.setColor(new Color(255, 220, 90));
 		g.drawString(sc, cx - sw / 2, oy + 51);
+		g.setFont(f);
+	}
+
+	private static int[] toScreen(float[] m, boolean heightIsY, float lx, float ly, float h, int ox, int oy, int vw, int vh)
+	{
+		float vx = lx, vy = heightIsY ? h : ly, vz = heightIsY ? ly : h;
+		float cx = m[0] * vx + m[4] * vy + m[8] * vz + m[12];
+		float cy = m[1] * vx + m[5] * vy + m[9] * vz + m[13];
+		float cw = m[3] * vx + m[7] * vy + m[11] * vz + m[15];
+		if (cw <= 1)
+		{
+			return null;
+		}
+		int sx = ox + (int) ((cx / cw + 1) * vw / 2), sy = oy + (int) ((1 - cy / cw) * vh / 2);
+		if (sx < ox - 50 || sx > ox + vw + 50 || sy < oy - 50 || sy > oy + vh + 50)
+		{
+			return null;
+		}
+		return new int[]{sx, sy};
+	}
+
+	/** The game's green/red health bar over a real NPC or player, shown while the game shows one. */
+	private void actorBar(Graphics2D g, float[] m, boolean heightIsY, Actor a, int plane, int ox, int oy, int vw, int vh)
+	{
+		int ratio = a.getHealthRatio(), scale = a.getHealthScale();
+		LocalPoint lp = a.getLocalLocation();
+		if (ratio < 0 || scale <= 0 || lp == null)
+		{
+			return;
+		}
+		float h = Perspective.getTileHeight(client, lp, plane) - a.getLogicalHeight() - 15;
+		int[] p = toScreen(m, heightIsY, lp.getX(), lp.getY(), h, ox, oy, vw, vh);
+		if (p == null)
+		{
+			return;
+		}
+		int bw = 30, bx = p[0] - bw / 2, fill = Math.min(bw, bw * ratio / scale);
+		if (ratio > 0 && fill == 0)
+		{
+			fill = 1;
+		}
+		g.setColor(new Color(0, 255, 0));
+		g.fillRect(bx, p[1], fill, 5);
+		g.setColor(new Color(255, 0, 0));
+		g.fillRect(bx + fill, p[1], bw - fill, 5);
+	}
+
+	private static final int[][] SLOT = {{0, 0}, {0, -22}, {-16, -11}, {16, -11}};
+
+	private void drawSplat(Graphics2D g, Splat sp, int x, int y)
+	{
+		x += SLOT[sp.slot][0];
+		y += SLOT[sp.slot][1] - (int) ((1.2 - sp.t) * 8);
+		int alpha = (int) (255 * Math.min(1, sp.t / 0.3));
+		Color fill;
+		if (sp.type == HitsplatID.POISON || sp.type == HitsplatID.VENOM)
+		{
+			fill = sp.type == HitsplatID.POISON ? new Color(40, 150, 30, alpha) : new Color(20, 90, 40, alpha);
+		}
+		else if (sp.amount == 0)
+		{
+			fill = new Color(30, 70, 200, alpha);
+		}
+		else
+		{
+			fill = new Color(185, 15, 15, alpha);
+		}
+		int r = 12;
+		Polygon star = new Polygon();
+		for (int i = 0; i < 16; i++)
+		{
+			double ang = i * Math.PI / 8, rr = (i % 2 == 0 ? r : r * 0.82);
+			star.addPoint(x + (int) Math.round(Math.cos(ang) * rr), y + (int) Math.round(Math.sin(ang) * rr));
+		}
+		g.setColor(fill);
+		g.fillPolygon(star);
+		g.setColor(new Color(0, 0, 0, alpha));
+		g.drawPolygon(star);
+		Font f = g.getFont();
+		g.setFont(f.deriveFont(Font.BOLD, 12f));
+		String t = String.valueOf(sp.amount);
+		int tw = g.getFontMetrics().stringWidth(t);
+		g.setColor(new Color(0, 0, 0, alpha));
+		g.drawString(t, x - tw / 2 + 1, y + 5);
+		g.setColor(new Color(255, 255, 255, alpha));
+		g.drawString(t, x - tw / 2, y + 4);
 		g.setFont(f);
 	}
 

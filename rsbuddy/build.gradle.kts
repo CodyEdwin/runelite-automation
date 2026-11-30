@@ -4,8 +4,7 @@ plugins {
 
 dependencies {
     // These classes are supplied by the RuneLite client at runtime. Do not bundle them into the plugin jar.
-    compileOnly(project(":client"))
-    compileOnly("net.runelite:runelite-api:${project.version}")
+    compileOnly("net.runelite:client:${property("runelite.release")}")
     compileOnly(libs.guice.core)
     compileOnly(libs.javax.inject)
     compileOnly(libs.slf4j.api)
@@ -15,7 +14,7 @@ dependencies {
     compileOnly(libs.jna.platform)
 
     testImplementation(libs.junit)
-    testImplementation(project(":client"))
+    testImplementation("net.runelite:client:${property("runelite.release")}")
 }
 
 tasks.jar {

@@ -3,15 +3,14 @@ plugins {
 }
 
 dependencies {
-    compileOnly(project(":client"))
-    compileOnly("net.runelite:runelite-api:${project.version}")
+    compileOnly("net.runelite:client:${property("runelite.release")}")
     compileOnly(libs.guice.core)
     compileOnly(libs.javax.inject)
     compileOnly(libs.slf4j.api)
     compileOnly(libs.findbugs)
 
     testImplementation(libs.junit)
-    testImplementation(project(":client"))
+    testImplementation("net.runelite:client:${property("runelite.release")}")
 }
 
 tasks.jar {

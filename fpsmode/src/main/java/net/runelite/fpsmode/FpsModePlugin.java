@@ -25,6 +25,7 @@ import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.HitsplatApplied;
 import net.runelite.api.hooks.DrawCallbacks;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.callback.RenderCallback;
@@ -131,7 +132,9 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		@Override
 		public boolean addEntity(Renderable renderable, boolean ui)
 		{
-			return !active || ui || renderable != client.getLocalPlayer();
+			// In FPS mode the game's own hitsplats/health bars/overhead text (ui pass) sit at the
+			// regular camera's spots: hide them, ShooterGame redraws hitsplats and health bars.
+			return !active || (!ui && renderable != client.getLocalPlayer());
 		}
 	};
 
@@ -532,6 +535,15 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		if (s != GameState.LOGGED_IN && s != GameState.LOADING)
 		{
 			disable(null);
+		}
+	}
+
+	@Subscribe
+	public void onHitsplatApplied(HitsplatApplied e)
+	{
+		if (active)
+		{
+			game.addHitsplat(e.getActor(), e.getHitsplat());
 		}
 	}
 
