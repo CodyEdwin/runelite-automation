@@ -38,6 +38,7 @@ include("mobilehd")
 include("fpsmode")
 include("currenthit")
 include("mouseeffects")
+include("musicplayer")
 apply(from = "./common.settings.gradle.kts")
 
 includeBuild("cache")
