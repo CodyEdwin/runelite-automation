@@ -1,0 +1,253 @@
+package net.runelite.mobilemenus;
+
+import com.google.inject.Provides;
+import java.awt.Canvas;
+import java.awt.event.InputEvent;
+import java.awt.event.MouseEvent;
+import java.awt.event.MouseWheelEvent;
+import javax.inject.Inject;
+import net.runelite.api.Client;
+import net.runelite.api.MenuEntry;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.input.MouseAdapter;
+import net.runelite.client.input.MouseManager;
+import net.runelite.client.input.MouseWheelListener;
+import net.runelite.client.plugins.Plugin;
+import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.ui.overlay.OverlayManager;
+
+/**
+ * Replaces the native right-click menu with a larger, touch-friendly menu.
+ *
+ * <p>The game still owns the menu entries. This plugin draws a scaled copy over
+ * the native menu and, when a row is clicked, maps the click back to the exact
+ * native menu row. That preserves every plugin's menu entries and click logic
+ * while only changing what the player sees and touches.</p>
+ */
+@PluginDescriptor(
+	name = "Mobile Menus",
+	description = "Enlarges the right-click context menu into a touch-friendly mobile-style menu",
+	tags = {"menu", "context", "right-click", "mobile", "touch", "scale", "ui"}
+)
+public class MobileMenusPlugin extends Plugin
+{
+	@Inject
+	private Client client;
+
+	@Inject
+	private OverlayManager overlayManager;
+
+	@Inject
+	private MouseManager mouseManager;
+
+	@Inject
+	private MobileMenusConfig config;
+
+	private MobileMenusOverlay overlay;
+	private Input input;
+	private Wheel wheel;
+	private volatile MenuLayout layout;
+	private volatile boolean synthetic;
+	private volatile boolean swallowClick;
+
+	@Provides
+	MobileMenusConfig provideConfig(ConfigManager configManager)
+	{
+		return configManager.getConfig(MobileMenusConfig.class);
+	}
+
+	@Override
+	protected void startUp()
+	{
+		overlay = new MobileMenusOverlay(client, this, config);
+		overlayManager.add(overlay);
+		input = new Input();
+		wheel = new Wheel();
+		mouseManager.registerMouseListener(0, input);
+		mouseManager.registerMouseWheelListener(0, wheel);
+	}
+
+	@Override
+	protected void shutDown()
+	{
+		if (overlay != null)
+		{
+			overlayManager.remove(overlay);
+			overlay = null;
+		}
+		if (input != null)
+		{
+			mouseManager.unregisterMouseListener(input);
+			input = null;
+		}
+		if (wheel != null)
+		{
+			mouseManager.unregisterMouseWheelListener(wheel);
+			wheel = null;
+		}
+		layout = null;
+	}
+
+	void setLayout(MenuLayout layout)
+	{
+		this.layout = layout;
+	}
+
+	/**
+	 * Execute a row. Prefer a synthetic click on the native row so the client also
+	 * closes its menu and fires the normal MenuOptionClicked / onClick pipeline.
+	 */
+	private void select(MenuLayout.Item item)
+	{
+		MenuEntry entry = item.entry;
+		if (config.closeOnSelect() && nativeClick(entry))
+		{
+			return;
+		}
+		client.menuAction(entry.getParam0(), entry.getParam1(), entry.getType(),
+			entry.getIdentifier(), entry.getItemId(), entry.getOption(), entry.getTarget());
+	}
+
+	private boolean nativeClick(MenuEntry wanted)
+	{
+		MenuEntry[] entries = client.getMenu().getMenuEntries();
+		int index = -1;
+		for (int i = 0; i < entries.length; i++)
+		{
+			if (entries[i] == wanted)
+			{
+				index = i;
+				break;
+			}
+		}
+		if (index < 0)
+		{
+			return false;
+		}
+		int nativeRows = Math.max(0,
+			(client.getMenuHeight() - MenuLayout.NATIVE_HEADER_HEIGHT) / MenuLayout.NATIVE_ROW_HEIGHT);
+		int row = (entries.length - 1 - client.getMenuScroll()) - index;
+		if (row < 0 || row >= nativeRows)
+		{
+			return false;
+		}
+		Canvas canvas = client.getCanvas();
+		if (canvas == null)
+		{
+			return false;
+		}
+		int x = client.getMenuX() + Math.max(1, client.getMenuWidth() / 2);
+		int y = client.getMenuY() + MenuLayout.NATIVE_HEADER_HEIGHT
+			+ row * MenuLayout.NATIVE_ROW_HEIGHT + MenuLayout.NATIVE_ROW_HEIGHT / 2;
+		synthetic = true;
+		try
+		{
+			long when = System.currentTimeMillis();
+			canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_PRESSED, when,
+				InputEvent.BUTTON1_DOWN_MASK, x, y, 1, false, MouseEvent.BUTTON1));
+			canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_RELEASED, when + 1,
+				0, x, y, 1, false, MouseEvent.BUTTON1));
+		}
+		finally
+		{
+			synthetic = false;
+		}
+		return true;
+	}
+
+	private final class Input extends MouseAdapter
+	{
+		@Override
+		public MouseEvent mousePressed(MouseEvent e)
+		{
+			if (synthetic)
+			{
+				return e;
+			}
+			// A click from the previous selection can leave the release/click sequence
+			// pending. A fresh unrelated press clears it.
+			swallowClick = false;
+			MenuLayout l = layout;
+			if (!client.isMenuOpen() || l == null || !l.contains(e.getX(), e.getY()))
+			{
+				return e;
+			}
+			if (e.getButton() == MouseEvent.BUTTON1)
+			{
+				MenuLayout.Item item = l.itemAt(e.getX(), e.getY());
+				if (item != null)
+				{
+					swallowClick = true;
+					e.consume();
+					select(item);
+				}
+				else
+				{
+					// Header area: swallow so the tiny native menu does not open/close unexpectedly.
+					e.consume();
+				}
+			}
+			else if (e.getButton() == MouseEvent.BUTTON3)
+			{
+				e.consume();
+			}
+			return e;
+		}
+
+		@Override
+		public MouseEvent mouseReleased(MouseEvent e)
+		{
+			if (synthetic)
+			{
+				return e;
+			}
+			if (swallowClick)
+			{
+				e.consume();
+			}
+			return e;
+		}
+
+		@Override
+		public MouseEvent mouseClicked(MouseEvent e)
+		{
+			if (synthetic)
+			{
+				return e;
+			}
+			if (swallowClick)
+			{
+				swallowClick = false;
+				e.consume();
+			}
+			return e;
+		}
+	}
+
+	private final class Wheel implements MouseWheelListener
+	{
+		@Override
+		public MouseWheelEvent mouseWheelMoved(MouseWheelEvent e)
+		{
+			if (synthetic || !client.isMenuOpen())
+			{
+				return e;
+			}
+			MenuLayout l = layout;
+			if (l == null || !l.contains(e.getX(), e.getY()))
+			{
+				return e;
+			}
+			int total = client.getMenu().getMenuEntries().length;
+			int max = Math.max(0, total - l.items.size());
+			int scroll = client.getMenuScroll();
+			int target = Math.max(0, Math.min(max, scroll + (e.getWheelRotation() > 0 ? 1 : -1)));
+			if (target != scroll)
+			{
+				client.setMenuScroll(target);
+			}
+			e.consume();
+			return e;
+		}
+	}
+}
