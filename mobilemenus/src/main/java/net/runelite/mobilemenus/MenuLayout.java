@@ -83,8 +83,9 @@ final class MenuLayout
 		{
 			return null;
 		}
-		int canvasW = Math.max(1, client.getCanvas().getWidth());
-		int canvasH = Math.max(1, client.getCanvas().getHeight());
+		java.awt.Dimension real = client.getRealDimensions();
+		int canvasW = Math.max(1, real != null && real.width > 0 ? real.width : client.getCanvas().getWidth());
+		int canvasH = Math.max(1, real != null && real.height > 0 ? real.height : client.getCanvas().getHeight());
 		float scale = Math.max(1f, Math.min(3f, config.scale() / 100f));
 
 		int nativeX = client.getMenuX();

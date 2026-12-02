@@ -64,8 +64,10 @@ public class MobileMenusPlugin extends Plugin
 		overlayManager.add(overlay);
 		input = new Input();
 		wheel = new Wheel();
-		mouseManager.registerMouseListener(0, input);
-		mouseManager.registerMouseWheelListener(0, wheel);
+		// Append rather than insert at 0 so Stretched Mode has already translated the
+		// event into real game coordinates before this listener sees it.
+		mouseManager.registerMouseListener(input);
+		mouseManager.registerMouseWheelListener(wheel);
 	}
 
 	@Override
@@ -162,6 +164,14 @@ public class MobileMenusPlugin extends Plugin
 		int x = client.getMenuX() + Math.max(1, client.getMenuWidth() / 2);
 		int y = client.getMenuY() + MenuLayout.NATIVE_HEADER_HEIGHT
 			+ row * MenuLayout.NATIVE_ROW_HEIGHT + MenuLayout.NATIVE_ROW_HEIGHT / 2;
+		java.awt.Dimension real = client.getRealDimensions();
+		java.awt.Dimension stretched = client.getStretchedDimensions();
+		if (client.isStretchedEnabled() && real != null && stretched != null
+			&& real.width > 0 && real.height > 0)
+		{
+			x = (int) Math.round(x * (stretched.width / (double) real.width));
+			y = (int) Math.round(y * (stretched.height / (double) real.height));
+		}
 		synthetic = true;
 		try
 		{
