@@ -7,6 +7,7 @@ import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import javax.inject.Inject;
 import net.runelite.api.Client;
+import java.util.Objects;
 import net.runelite.api.MenuEntry;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.input.MouseAdapter;
@@ -100,7 +101,7 @@ public class MobileMenusPlugin extends Plugin
 	private void select(MenuLayout.Item item)
 	{
 		MenuEntry entry = item.entry;
-		if (config.closeOnSelect() && nativeClick(entry))
+		if (config.closeOnSelect() && nativeClick(item))
 		{
 			return;
 		}
@@ -108,16 +109,38 @@ public class MobileMenusPlugin extends Plugin
 			entry.getIdentifier(), entry.getItemId(), entry.getOption(), entry.getTarget());
 	}
 
-	private boolean nativeClick(MenuEntry wanted)
+	private boolean nativeClick(MenuLayout.Item item)
 	{
+		MenuEntry wanted = item.entry;
 		MenuEntry[] entries = client.getMenu().getMenuEntries();
 		int index = -1;
-		for (int i = 0; i < entries.length; i++)
+		// Menu entries can be rebuilt while the menu is open, so use the index captured
+		// by the layout first, then identity, then the stable entry fields.
+		if (item.nativeIndex >= 0 && item.nativeIndex < entries.length
+			&& sameEntry(entries[item.nativeIndex], wanted))
 		{
-			if (entries[i] == wanted)
+			index = item.nativeIndex;
+		}
+		if (index < 0)
+		{
+			for (int i = 0; i < entries.length; i++)
 			{
-				index = i;
-				break;
+				if (entries[i] == wanted)
+				{
+					index = i;
+					break;
+				}
+			}
+		}
+		if (index < 0)
+		{
+			for (int i = 0; i < entries.length; i++)
+			{
+				if (sameEntry(entries[i], wanted))
+				{
+					index = i;
+					break;
+				}
 			}
 		}
 		if (index < 0)
@@ -153,6 +176,18 @@ public class MobileMenusPlugin extends Plugin
 			synthetic = false;
 		}
 		return true;
+	}
+
+	private static boolean sameEntry(MenuEntry a, MenuEntry b)
+	{
+		return a != null && b != null
+			&& Objects.equals(a.getOption(), b.getOption())
+			&& Objects.equals(a.getTarget(), b.getTarget())
+			&& Objects.equals(a.getType(), b.getType())
+			&& a.getIdentifier() == b.getIdentifier()
+			&& a.getParam0() == b.getParam0()
+			&& a.getParam1() == b.getParam1()
+			&& a.getItemId() == b.getItemId();
 	}
 
 	private final class Input extends MouseAdapter
