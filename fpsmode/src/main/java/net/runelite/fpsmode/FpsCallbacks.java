@@ -28,7 +28,6 @@ public final class FpsCallbacks implements DrawCallbacks
 	private final float[] real = new float[5];
 	private final boolean[] radians = {true};
 	private final EyeProjection view = new EyeProjection();
-	private volatile int calibrated; // 0 not yet, 1 ok, -1 failed (pass the game's projection through)
 
 	FpsCallbacks(DrawCallbacks gpu, Eye eye)
 	{
@@ -111,7 +110,8 @@ public final class FpsCallbacks implements DrawCallbacks
 	@Override
 	public boolean zoneInFrustum(int zoneX, int zoneZ, int maxY, int minY)
 	{
-		return gpu.zoneInFrustum(zoneX, zoneZ, maxY, minY);
+		// Only asked while FPS mode sets ZBUF_ZONE_FRUSTUM_CHECK: draw every loaded zone.
+		return true;
 	}
 
 	@Override
@@ -134,6 +134,7 @@ public final class FpsCallbacks implements DrawCallbacks
 		{
 			look(cameraX, cameraY, cameraZ, cameraPitch, cameraYaw);
 			gpu.preSceneDraw(scene, entityProjection, camera[0], camera[1], camera[2], camera[3], camera[4], minLevel, level, maxLevel, hideRoofIds);
+			setSortAngles();
 			return;
 		}
 		gpu.preSceneDraw(scene, entityProjection, cameraX, cameraY, cameraZ, cameraPitch, cameraYaw, minLevel, level, maxLevel, hideRoofIds);
@@ -148,6 +149,7 @@ public final class FpsCallbacks implements DrawCallbacks
 		{
 			look(cameraX, cameraY, cameraZ, cameraPitch, cameraYaw);
 			gpu.preSceneDraw(scene, camera[0], camera[1], camera[2], camera[3], camera[4], minLevel, level, maxLevel, hideRoofIds);
+			setSortAngles();
 			return;
 		}
 		gpu.preSceneDraw(scene, cameraX, cameraY, cameraZ, cameraPitch, cameraYaw, minLevel, level, maxLevel, hideRoofIds);
@@ -168,55 +170,100 @@ public final class FpsCallbacks implements DrawCallbacks
 
 	private static final float RAD = (float) (2 * Math.PI / 2048);
 
+	/** Client camera angles (JAU) of the FPS eye; the GPU plugin depth-sorts see-through models with them. */
+	volatile int sortYaw = -1, sortPitch;
+	private java.lang.reflect.Field yawField, pitchField;
+	private boolean fieldsTried;
+
+	private void setSortAngles()
+	{
+		if (sortYaw < 0)
+		{
+			return;
+		}
+		if (!fieldsTried)
+		{
+			fieldsTried = true;
+			Object g = findGpu(gpu);
+			if (g != null)
+			{
+				try
+				{
+					yawField = g.getClass().getDeclaredField("cameraYaw");
+					pitchField = g.getClass().getDeclaredField("cameraPitch");
+					yawField.setAccessible(true);
+					pitchField.setAccessible(true);
+					gpuPlugin = g;
+				}
+				catch (ReflectiveOperationException | RuntimeException e)
+				{
+					yawField = pitchField = null;
+				}
+			}
+		}
+		if (yawField != null)
+		{
+			try
+			{
+				yawField.setInt(gpuPlugin, sortYaw & 2047);
+				pitchField.setInt(gpuPlugin, sortPitch & 2047);
+			}
+			catch (ReflectiveOperationException | RuntimeException e)
+			{
+				yawField = null;
+			}
+		}
+	}
+
+	private Object gpuPlugin;
+
+	/** Finds the GPU plugin under any number of wrappers (Mobile HD, ...). */
+	static Object findGpu(Object cb)
+	{
+		for (int i = 0; i < 8 && cb != null; i++)
+		{
+			if (cb instanceof net.runelite.client.plugins.gpu.GpuPlugin)
+			{
+				return cb;
+			}
+			Object next = null;
+			try
+			{
+				next = cb.getClass().getMethod("inner").invoke(cb);
+			}
+			catch (ReflectiveOperationException | RuntimeException e)
+			{
+				try
+				{
+					java.lang.reflect.Field f = cb.getClass().getDeclaredField("gpu");
+					f.setAccessible(true);
+					next = f.get(cb);
+				}
+				catch (ReflectiveOperationException | RuntimeException e2)
+				{
+					// not a wrapper
+				}
+			}
+			cb = next;
+		}
+		return null;
+	}
+
 	/*
-	 * Models drawn with face sorting are back-face culled with the projection the game hands us,
-	 * which is the real camera's. From the FPS eye that drops faces that do face us, so those models
-	 * get our own projection instead, calibrated once against the game's for its sign conventions.
+	 * Models with see-through faces are sorted and back-face culled on the CPU with the projection the
+	 * game hands us, which is the real camera's; from the FPS eye that drops faces that face us. Our
+	 * projection keeps every face (OpenGL's own culling, which uses the eye, removes the back ones)
+	 * and sorts by distance from the eye.
 	 */
 	private Projection eyeProjection(Projection game, Scene scene)
 	{
-		if (scene.getWorldViewId() != WorldView.TOPLEVEL || calibrated < 0)
-		{
-			return game;
-		}
-		if (calibrated == 0)
-		{
-			calibrate(game);
-			if (calibrated < 0)
-			{
-				return game;
-			}
-		}
-		return view;
-	}
-
-	private synchronized void calibrate(Projection game)
-	{
-		if (calibrated != 0)
-		{
-			return;
-		}
-		boolean rad = radians[0];
-		EyeProjection r = new EyeProjection();
-		r.set(real[0], real[1], real[2], rad ? real[3] : real[3] * RAD, rad ? real[4] : real[4] * RAD);
-		float[] w = r.unproject(300, 200, 1000);
-		float[] g = game.project(w[0], w[1], w[2], new float[3]);
-		float[] o = r.project(w[0], w[1], w[2], new float[3]);
-		if (!(g[2] > 0) || o[2] <= 0 || g[0] == 0 || g[1] == 0)
-		{
-			calibrated = -1;
-			return;
-		}
-		view.sx = Math.signum(g[0] / g[2]);
-		view.sy = Math.signum(g[1] / g[2]);
-		calibrated = 1;
+		return scene.getWorldViewId() == WorldView.TOPLEVEL ? view : game;
 	}
 
 	/** World (GPU axes: x, height, z) to view space, same rotation order as the GPU plugin's matrix. */
 	static final class EyeProjection implements Projection
 	{
 		private volatile float[] p = new float[7];
-		float sx = 1, sy = 1;
 
 		void set(float x, float y, float z, float pitch, float yaw)
 		{
@@ -233,33 +280,16 @@ public final class FpsCallbacks implements DrawCallbacks
 		public float[] project(float x, float y, float z, float[] out)
 		{
 			float[] q = p;
-			float dx = x - q[0], dy = y - q[1], dz = z - q[2];
-			float ps = q[3], pc = q[4], ys = q[5], yc = q[6];
-			float vx = yc * dx + ys * dz;
+			float dx = x - q[0], dz = z - q[2];
+			float ys = q[5], yc = q[6];
 			float vz = -ys * dx + yc * dz;
-			float vy = pc * dy - ps * vz;
-			float depth = ps * dy + pc * vz;
-			// The GPU plugin bins faces by depth relative to the model's centre and asserts the bin is
-			// inside the model's bounds, which only holds for the game's downward-looking camera. So
-			// report the level (yaw-only) depth, which stays inside those bounds at any pitch, and scale
-			// x/y so x/depth and y/depth are still the true perspective used for back-face culling.
-			float level = vz * 0.95f;
-			float k = depth > 1 ? level / depth : 0;
-			out[0] = vx * sx * k;
-			out[1] = vy * sy * k;
-			out[2] = level;
+			// The uploader only culls when depth >= 50; a large negative depth skips its culling for every
+			// face. Depth differences (what it sorts and bins by) are unchanged and stay inside the model's
+			// bounds at any pitch because they are level distances.
+			out[0] = 0;
+			out[1] = 0;
+			out[2] = vz * 0.95f - 100000f;
 			return out;
-		}
-
-		float[] unproject(float vx, float vy, float depth)
-		{
-			float[] q = p;
-			float ps = q[3], pc = q[4], ys = q[5], yc = q[6];
-			float dy = pc * vy + ps * depth;
-			float vz = -ps * vy + pc * depth;
-			float dx = yc * vx - ys * vz;
-			float dz = ys * vx + yc * vz;
-			return new float[]{dx + q[0], dy + q[1], dz + q[2]};
 		}
 	}
 
