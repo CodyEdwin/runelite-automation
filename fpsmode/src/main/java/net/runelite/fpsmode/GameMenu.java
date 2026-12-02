@@ -308,7 +308,7 @@ final class GameMenu
 						: settings.startPoints == 500 ? 1000 : settings.startPoints == 1000 ? 2500 : 0;
 					return ACT_NONE;
 				case A_MAX:
-					settings.maxZombies = settings.maxZombies == 10 ? 18 : settings.maxZombies == 18 ? 28 : 10;
+					settings.maxZombies = settings.maxZombies == 12 ? 18 : settings.maxZombies == 18 ? 24 : 12;
 					return ACT_NONE;
 				case A_BLOOD:
 					settings.blood = !settings.blood;

@@ -1,0 +1,7 @@
+# CC0 first-person hands/forearms by Robin Lamb (OpenGameArt), material colors.
+newmtl GunMateriala
+Kd 0.05 0.05 0.06
+newmtl GunWood
+Kd 0.30 0.09 0.04
+newmtl HandMaterial
+Kd 0.62 0.42 0.28

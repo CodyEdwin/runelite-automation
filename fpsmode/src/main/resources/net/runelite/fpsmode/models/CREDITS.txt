@@ -1,0 +1,13 @@
+First-person weapon viewmodels bundled with FPS Mode.
+
+Flat Guns West (pistol, SMG, shotgun, assault rifle, battle rifle, sniper rifle)
+  Author: "Flat Guns West" asset pack
+  License: CC0 1.0 Universal (public domain)
+  Source: https://opengameart.org/content/flat-guns-west
+
+Low Poly FPS Rifle and Hands (hands/forearms)
+  Author: Robin Lamb
+  License: CC0 1.0 Universal (public domain)
+  Source: https://opengameart.org/content/low-poly-fps-rifle-and-hands
+
+No attribution is required by the licenses, but it is included here as a courtesy.

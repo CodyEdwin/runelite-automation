@@ -5,7 +5,9 @@ import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.Polygon;
+import java.awt.RadialGradientPaint;
 import java.awt.RenderingHints;
+import java.awt.geom.Point2D;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -48,6 +50,18 @@ import net.runelite.client.plugins.gpu.Mat4;
  * is standing in. Everything is client-side: enemies, guns, drops, shops and effects. The real
  * world is the arena, so the game can be paused instantly (all our objects detach) and resumed
  * later even if the real character has walked off in the meantime (all positions are rebased).
+ *
+ * <p>Supporting modules:</p>
+ * <ul>
+ *   <li>{@link WaveRules} - BO1 round counts, health and spawn pacing.</li>
+ *   <li>{@link PowerupRules} - BO1 drop/lifetime/score rules.</li>
+ *   <li>{@link ZombieFlow} - reachable-tile flow field, wall-safe navigation and spawns.</li>
+ *   <li>{@link GunModels}, {@link GunMesh}, {@link GunView} - viewmodel assets and definitions.</li>
+ *   <li>{@link ViewModelRenderer} - first-person gun/ADS/plasma rendering.</li>
+ * </ul>
+ *
+ * <p>This class deliberately owns the mutable game session (enemies, rounds, effects). The
+ * modules above are stateless or narrowly scoped so they can be tuned independently.</p>
  */
 final class ShooterGame
 {
@@ -58,7 +72,7 @@ final class ShooterGame
 		int mode = MODE_NORMAL;
 		int bossEvery = 5;          // 5, 6 or 7 rounds
 		int startPoints = 500;
-		int maxZombies = 18;
+		int maxZombies = 24;
 		boolean blood = true;
 		boolean holes = true;
 
@@ -122,34 +136,6 @@ final class ShooterGame
 		AnimationID.SKELETON_UPDATE_ATTACK_WEAPON, AnimationID.SKELETON_UPDATE_DEATH,
 		950, 205, 18, 600, 280, 116, true);
 
-	static final class Gun
-	{
-		final String name;
-		final int damage, pellets, mag, cost;
-		final double delay, spread, reload, kick, splash;
-		final boolean auto;
-		final Color tracer;
-		final Mesh mesh;
-
-		Gun(String name, int damage, int pellets, double delay, double spread, boolean auto,
-			int mag, double reload, double kick, int cost, double splash, Color tracer, Mesh mesh)
-		{
-			this.name = name;
-			this.damage = damage;
-			this.pellets = pellets;
-			this.delay = delay;
-			this.spread = spread;
-			this.auto = auto;
-			this.mag = mag;
-			this.reload = reload;
-			this.kick = kick;
-			this.cost = cost;
-			this.splash = splash;
-			this.tracer = tracer;
-			this.mesh = mesh;
-		}
-	}
-
 	private static final class Enemy
 	{
 		Kind kind;
@@ -175,7 +161,7 @@ final class ShooterGame
 	private static final class Powerup
 	{
 		int type;
-		double x, y, h, t = 30;
+		double x, y, h, t = PowerupRules.LIFETIME;
 		RuneLiteObject obj;
 	}
 
@@ -202,6 +188,13 @@ final class ShooterGame
 	private static final class Tracer
 	{
 		double x0, y0, h0, x1, y1, h1, t = 0.09;
+		Color color;
+		boolean plasma;
+	}
+
+	private static final class Blast
+	{
+		double x, y, h, t = 0.55, maxT = 0.55, radius = 95;
 		Color color;
 	}
 
@@ -252,8 +245,9 @@ final class ShooterGame
 	private final List<Popup> popups = new ArrayList<>();
 	private final List<Tracer> tracers = new ArrayList<>();
 	private final List<Splat> splats = new ArrayList<>();
+	private final List<Blast> blasts = new ArrayList<>();
 	private final Map<Long, Model> models = new HashMap<>();
-	final Gun[] guns = buildGuns();
+	final Gun[] guns = GunModels.buildGuns();
 
 	private final boolean[] owned = new boolean[guns.length];
 	private final int[] ammo = new int[guns.length];
@@ -268,7 +262,12 @@ final class ShooterGame
 
 	private int toSpawn, spawned, aliveCap;
 	private double roundBreak, spawnCd, fireCd, reloadT, switchT, hurt, hitMark, recoil, flash, bobT;
-	private double time, healthRegen, moanCd, invuln;
+	private double time, healthRegen, moanCd, invuln, aimT, rayBlast, pickupFlash;
+	private boolean aiming, nukeKill;
+	private Color pickupColor = Color.WHITE;
+	private String pickupText;
+
+	private final ZombieFlow navigation = new ZombieFlow();
 	private boolean headMark, triggerWasDown, speedCola, doubleTap;
 	private double lastEx, lastEy;
 	private String pending;
@@ -325,7 +324,11 @@ final class ShooterGame
 		toSpawn = spawned = aliveCap = 0;
 		roundBreak = 2.5;
 		spawnCd = fireCd = reloadT = switchT = hurt = hitMark = recoil = flash = bobT = 0;
-		time = healthRegen = moanCd = invuln = 0;
+		time = healthRegen = moanCd = invuln = aimT = rayBlast = pickupFlash = 0;
+		aiming = nukeKill = false;
+		pickupText = null;
+		pickupColor = Color.WHITE;
+		navigation.reset();
 		instaKill = doublePoints = 0;
 		triggerWasDown = false;
 		lastEx = ex;
@@ -354,6 +357,7 @@ final class ShooterGame
 		popups.clear();
 		tracers.clear();
 		splats.clear();
+		blasts.clear();
 		stations.clear();
 		createStations(wv, ex, ey);
 		notify("Survive the rounds. Backtick pauses and saves the game.");
@@ -373,6 +377,8 @@ final class ShooterGame
 		popups.clear();
 		tracers.clear();
 		splats.clear();
+		blasts.clear();
+		navigation.reset();
 		attached = false;
 	}
 
@@ -702,14 +708,16 @@ final class ShooterGame
 		{
 			return Math.max(1, Math.min(3, toSpawn - spawned + aliveCount()));
 		}
-		return Math.max(4, settings.maxZombies);
+		return WaveRules.aliveCap(settings.maxZombies);
 	}
 
 	private void beginRound(int n)
 	{
+		// Normal rounds use the real BO1 solo counts. Boss rounds are our custom
+		// wave every 5/6/7 rounds and intentionally use one or two bosses instead.
 		round = n;
 		bossRound = settings.bossEvery > 0 && n % settings.bossEvery == 0;
-		toSpawn = bossRound ? (n >= 15 ? 2 : 1) : Math.min(6 + n * 2, 38);
+		toSpawn = bossRound ? (n >= 15 ? 2 : 1) : WaveRules.zombieCount(n);
 		spawned = 0;
 		roundActive = true;
 		spawnCd = 0.7;
@@ -733,7 +741,7 @@ final class ShooterGame
 	// ---- simulation ----
 
 	boolean update(double dt, WorldView wv, double ex, double ey, double eyeH, double air,
-		double yaw, double pitch, boolean trigger, boolean moving)
+		double yaw, double pitch, boolean trigger, boolean aim, boolean moving)
 	{
 		if (!attached || dead)
 		{
@@ -742,9 +750,23 @@ final class ShooterGame
 		lastEx = ex;
 		lastEy = ey;
 		time += dt;
+		navigation.ensure(wv, ex, ey, time);
+		aiming = aim;
+		aimT += ((aiming ? 1 : 0) - aimT) * Math.min(1, dt * 15);
+		aimT = Math.max(0, Math.min(1, aimT));
 		hurt = Math.max(0, hurt - dt);
 		hitMark = Math.max(0, hitMark - dt);
 		flash = Math.max(0, flash - dt);
+		rayBlast = Math.max(0, rayBlast - dt);
+		pickupFlash = Math.max(0, pickupFlash - dt * 1.25);
+		for (Iterator<Blast> blastIt = blasts.iterator(); blastIt.hasNext(); )
+		{
+			Blast b = blastIt.next();
+			if ((b.t -= dt) <= 0)
+			{
+				blastIt.remove();
+			}
+		}
 		recoil = Math.max(0, recoil - dt * 6 * Math.max(recoil, 0.15));
 		switchT = Math.max(0, switchT - dt);
 		invuln = Math.max(0, invuln - dt);
@@ -768,6 +790,8 @@ final class ShooterGame
 			}
 		}
 
+		// Trigger handling: automatic weapons fire while held; everything else waits for a
+		// fresh press. ADS smoothly tightens spread and reduces kick while the right mouse is held.
 		Gun g = guns[gun];
 		if (reloadT > 0 && (reloadT -= dt) <= 0)
 		{
@@ -790,9 +814,14 @@ final class ShooterGame
 					ammo[gun]--;
 				}
 				fireCd = g.delay * (doubleTap ? 0.72 : 1.0);
-				recoil = Math.min(1.4, recoil + g.kick);
-				flash = 0.06;
+				recoil = Math.min(1.4, recoil + g.kick * (1 - 0.45 * aimT));
+				flash = gun == 6 ? 0.18 : 0.06;
+				if (gun == 6)
+				{
+					rayBlast = ViewModelRenderer.RAY_BLAST_TIME;
+				}
 				playSound(gun == 5 ? SoundEffectID.CRUMBLE_HIT : SoundEffectID.FIRESTRIKE_HIT);
+				double spread = g.spread * (1 - 0.7 * aimT);
 				for (int p = 0; p < g.pellets; p++)
 				{
 					int dmg = g.damage + rnd.nextInt(Math.max(1, g.damage / 6)) - g.damage / 12;
@@ -804,8 +833,8 @@ final class ShooterGame
 					{
 						dmg = (int) (dmg * 1.1);
 					}
-					shoot(wv, ex, ey, eyeH, yaw + rnd.nextGaussian() * g.spread,
-						pitch + rnd.nextGaussian() * g.spread, dmg, g.splash, g.tracer);
+					shoot(wv, ex, ey, eyeH, yaw + rnd.nextGaussian() * spread,
+						pitch + rnd.nextGaussian() * spread, dmg, g.splash, g.tracer);
 				}
 				if (!inf && ammo[gun] == 0)
 				{
@@ -836,7 +865,7 @@ final class ShooterGame
 				{
 					spawned++;
 				}
-				spawnCd = bossRound ? 1.6 : Math.max(0.22, 1.05 - round * 0.018);
+				spawnCd = bossRound ? 1.6 : WaveRules.spawnDelay(round);
 			}
 			// Re-check after spawning: the last spawn of a round must not end it immediately.
 			if (spawned >= toSpawn && aliveCount() == 0)
@@ -883,34 +912,47 @@ final class ShooterGame
 			}
 			e.animT -= dt;
 			e.bloodT = Math.max(0, e.bloodT - dt);
-			if (dist > REACH)
+			boolean visible = dist > REACH || navigation.canSee(wv, e.x, e.y, ex, ey);
+			if (dist > REACH || !visible)
 			{
 				if (e.animT <= 0)
 				{
 					e.animT = play(e, e.kind.walk, true);
 				}
-				double speed = e.kind.speed * (settings.mode == MODE_HARDCORE ? 1.15
+				double roundSpeed = 1.0 + Math.min(0.6, Math.max(0, round - 1) * 0.025);
+				double speed = e.kind.speed * roundSpeed * (settings.mode == MODE_HARDCORE ? 1.15
 					: settings.mode == MODE_CASUAL ? 0.9 : 1.0);
-				double step = speed * dt / Math.max(1, dist);
-				double mx = dx * step, my = dy * step;
+				double step = speed * dt;
+				double[] target = navigation.nextTarget(wv, e.x, e.y, ex, ey);
+				boolean reachable = target != null;
 				boolean moved = false;
-				if (FpsModePlugin.canMove(wv, lx, ly, lx + mx + Math.signum(mx) * 40, ly))
+				if (reachable)
 				{
-					e.x += mx;
-					moved = true;
-				}
-				if (FpsModePlugin.canMove(wv, e.x - baseX, ly, e.x - baseX, ly + my + Math.signum(my) * 40))
-				{
-					e.y += my;
-					moved = true;
+					double tx = target[0], ty = target[1];
+					double ddx = tx - e.x, ddy = ty - e.y, dd = Math.hypot(ddx, ddy);
+					if (dd > 0.5)
+					{
+						double mx = ddx / dd * Math.min(step, dd);
+						double my = ddy / dd * Math.min(step, dd);
+						double lx2 = e.x - baseX, ly2 = e.y - baseY;
+						if (FpsModePlugin.canMove(wv, lx2, ly2, lx2 + mx + Math.signum(mx) * 18, ly2))
+						{
+							e.x += mx;
+							moved = true;
+						}
+						if (FpsModePlugin.canMove(wv, e.x - baseX, ly2, e.x - baseX, ly2 + my + Math.signum(my) * 18))
+						{
+							e.y += my;
+							moved = true;
+						}
+					}
 				}
 				if (moved)
 				{
 					e.stuckT = 0;
 				}
-				else if ((e.stuckT += dt) > 2.5)
+				else if ((e.stuckT += dt) > 3.0)
 				{
-					// Wedged behind geometry it cannot path around. Teleport it closer.
 					e.stuckT = 0;
 					relocate(wv, e, ex, ey);
 					dx = ex - e.x;
@@ -1095,7 +1137,7 @@ final class ShooterGame
 
 	private boolean spawn(WorldView wv, double ex, double ey)
 	{
-		double[] pos = randomSpawn(wv, ex, ey, 6, 12);
+		double[] pos = navigation.randomSpawn(wv, ex, ey, 6, 12, rnd);
 		if (pos == null)
 		{
 			return false;
@@ -1115,9 +1157,10 @@ final class ShooterGame
 		e.height = modelHeight(m);
 		e.radius = k.radius;
 		e.seed = rnd.nextInt(1 << 20);
-		e.maxHp = e.hp = k.boss
-			? k.hp + Math.max(0, round - settings.bossEvery) * 240
-			: (int) (k.hp * (settings.mode == MODE_HARDCORE ? 1.2 : settings.mode == MODE_CASUAL ? 0.8 : 1.0));
+		// BO1 health curve, with our custom skeleton slightly weaker and bosses ~2x tougher.
+		double healthScale = settings.mode == MODE_HARDCORE ? 1.2 : settings.mode == MODE_CASUAL ? 0.8 : 1.0;
+		double kindScale = k.boss ? (k == BOSS_SKELETON ? 2.0 : 2.2) : (k == KINDS[1] ? 0.9 : 1.0);
+		e.maxHp = e.hp = (int) Math.max(1, WaveRules.zombieHealth(round) * kindScale * healthScale);
 		e.obj = client.createRuneLiteObject();
 		e.obj.setModel(m);
 		e.obj.setLocation(new LocalPoint((int) (e.x - wv.getBaseX() * 128.0),
@@ -1136,10 +1179,10 @@ final class ShooterGame
 
 	private void relocate(WorldView wv, Enemy e, double ex, double ey)
 	{
-		double[] p = randomSpawn(wv, ex, ey, 5, 11);
+		double[] p = navigation.randomSpawn(wv, ex, ey, 6, 16, rnd);
 		if (p == null)
 		{
-			p = new double[]{ex + 6 * 128, ey + 6 * 128};
+			return;
 		}
 		e.x = p[0];
 		e.y = p[1];
@@ -1148,56 +1191,6 @@ final class ShooterGame
 			e.obj.setLocation(new LocalPoint((int) (e.x - wv.getBaseX() * 128.0),
 				(int) (e.y - wv.getBaseY() * 128.0), wv), wv.getPlane());
 		}
-	}
-
-	private double[] randomSpawn(WorldView wv, double ex, double ey, double min, double max)
-	{
-		double baseX = wv.getBaseX() * 128.0, baseY = wv.getBaseY() * 128.0;
-		for (int tries = 0; tries < 40; tries++)
-		{
-			double a = rnd.nextDouble() * 2 * Math.PI;
-			double d = (min + rnd.nextDouble() * (max - min)) * 128;
-			double x = ex + Math.cos(a) * d, y = ey + Math.sin(a) * d;
-			if (!walkable(wv, x, y))
-			{
-				continue;
-			}
-			int tx = (int) (x - baseX) >> 7, ty = (int) (y - baseY) >> 7;
-			return new double[]{baseX + (tx << 7) + 64, baseY + (ty << 7) + 64};
-		}
-		// Confined areas (small caves, islands) may not have any walkable tile on the ring.
-		// Fall back to any walkable tile in the loaded scene so rounds can keep going.
-		int sizeX = wv.getSizeX(), sizeY = wv.getSizeY();
-		for (int tries = 0; tries < 600; tries++)
-		{
-			int tx = 2 + rnd.nextInt(Math.max(1, sizeX - 4));
-			int ty = 2 + rnd.nextInt(Math.max(1, sizeY - 4));
-			double x = baseX + (tx << 7) + 64, y = baseY + (ty << 7) + 64;
-			if (Math.hypot(x - ex, y - ey) < 2.5 * 128 || !walkable(wv, x, y))
-			{
-				continue;
-			}
-			return new double[]{x, y};
-		}
-		// Last resort: spawn on the player rather than stalling the round forever.
-		return walkable(wv, ex, ey) ? new double[]{ex, ey} : null;
-	}
-
-	private boolean walkable(WorldView wv, double x, double y)
-	{
-		int tx = (int) (x - wv.getBaseX() * 128.0) >> 7;
-		int ty = (int) (y - wv.getBaseY() * 128.0) >> 7;
-		if (tx < 2 || ty < 2 || tx >= wv.getSizeX() - 2 || ty >= wv.getSizeY() - 2)
-		{
-			return false;
-		}
-		CollisionData[] maps = wv.getCollisionMaps();
-		if (maps == null || maps[wv.getPlane()] == null)
-		{
-			return true;
-		}
-		int[][] fl = maps[wv.getPlane()].getFlags();
-		return (fl[tx][ty] & (CollisionDataFlag.BLOCK_MOVEMENT_FULL | CollisionDataFlag.BLOCK_MOVEMENT_FLOOR)) == 0;
 	}
 
 	// ---- shops in the world ----
@@ -1258,7 +1251,7 @@ final class ShooterGame
 			double a = angle + (rnd.nextDouble() - 0.5) * 0.9;
 			double r = radius + (rnd.nextDouble() - 0.5) * 110;
 			double x = ex + Math.cos(a) * r, y = ey + Math.sin(a) * r;
-			if (!walkable(wv, x, y))
+			if (!ZombieFlow.walkable(wv, x, y))
 			{
 				continue;
 			}
@@ -1287,7 +1280,7 @@ final class ShooterGame
 			double a = rnd.nextDouble() * 2 * Math.PI;
 			double r = (3 + rnd.nextDouble() * 8) * 128;
 			double x = ex + Math.cos(a) * r, y = ey + Math.sin(a) * r;
-			if (Math.hypot(x - ex, y - ey) < 2.5 * 128 || !walkable(wv, x, y))
+			if (Math.hypot(x - ex, y - ey) < 2.5 * 128 || !ZombieFlow.walkable(wv, x, y))
 			{
 				continue;
 			}
@@ -1312,7 +1305,7 @@ final class ShooterGame
 			int tx = 2 + rnd.nextInt(Math.max(1, sizeX - 4));
 			int ty = 2 + rnd.nextInt(Math.max(1, sizeY - 4));
 			double x = baseX + (tx << 7) + 64, y = baseY + (ty << 7) + 64;
-			if (Math.hypot(x - ex, y - ey) < 2.5 * 128 || !walkable(wv, x, y))
+			if (Math.hypot(x - ex, y - ey) < 2.5 * 128 || !ZombieFlow.walkable(wv, x, y))
 			{
 				continue;
 			}
@@ -1392,10 +1385,29 @@ final class ShooterGame
 		tr.y1 = iy;
 		tr.h1 = ih;
 		tr.color = tracerColor;
+		tr.plasma = splash > 0;
+		if (tr.plasma)
+		{
+			tr.t = 0.16;
+		}
 		tracers.add(tr);
+		if (splash > 0)
+		{
+			Blast b = new Blast();
+			b.x = ix;
+			b.y = iy;
+			b.h = ih;
+			b.radius = 110;
+			b.color = tracerColor;
+			blasts.add(b);
+		}
 		if (target != null)
 		{
 			hitEnemy(wv, target, damage, head);
+			if (splash > 0)
+			{
+				explode(wv, ix, iy, ih, splash * 0.8, damage / 2);
+			}
 		}
 		else
 		{
@@ -1613,6 +1625,13 @@ final class ShooterGame
 		}
 		boolean boss = e.kind.boss;
 		int dmg = Math.max(1, damage);
+		if (!nukeKill)
+		{
+			// BO1 pays 10 points for every bullet that connects (20 under Double Points).
+			int hitPts = doublePoints > 0 ? 20 : 10;
+			points += hitPts;
+			score += hitPts;
+		}
 		if (head)
 		{
 			dmg = boss ? (int) (dmg * 2.5) : 99999;
@@ -1649,12 +1668,16 @@ final class ShooterGame
 		e.hp = 0;
 		e.dyingT = play(e, e.kind.death, false) + 0.25;
 		kills++;
-		int pts = (int) (e.kind.points * (doublePoints > 0 ? 2 : 1) * (head ? 1.5 : 1));
-		points += pts;
-		score += pts;
 		double gr = ground(wv, e.x, e.y);
-		addPopup(e.x, e.y, gr - e.height - 24, (head ? "HEADSHOT " : "+") + pts,
-			head ? new Color(255, 90, 90) : new Color(255, 230, 120));
+		int pts = 0;
+		if (!nukeKill)
+		{
+			pts = (int) (e.kind.points * (doublePoints > 0 ? 2 : 1) * (head ? 1.5 : 1));
+			points += pts;
+			score += pts;
+			addPopup(e.x, e.y, gr - e.height - 24, (head ? "HEADSHOT " : "+") + pts,
+				head ? new Color(255, 90, 90) : new Color(255, 230, 120));
+		}
 		bloodBurst(wv, e.x, e.y, gr - e.height * 0.5, e.height, 30);
 		if (settings.blood)
 		{
@@ -1668,7 +1691,7 @@ final class ShooterGame
 		playSound(SoundEffectID.ZOMBIE_DEATH);
 		if (e.kind.boss)
 		{
-			notify("Boss down! +" + pts + " points.");
+			notify(pts > 0 ? "Boss down! +" + pts + " points." : "Boss down!");
 		}
 	}
 
@@ -1762,8 +1785,13 @@ final class ShooterGame
 
 	private void maybeDrop(WorldView wv, Enemy e)
 	{
-		int drops = e.kind.boss ? 2 : (rnd.nextDouble() < 0.11 ? 1 : 0);
-		for (int i = 0; i < drops; i++)
+		// BO1 keeps at most one power-up on the map and uses a roughly 4% drop chance.
+		// Bosses are our custom round-end enemy, so they always leave one behind.
+		if (nukeKill || !powerups.isEmpty())
+		{
+			return;
+		}
+		if (e.kind.boss || rnd.nextDouble() < PowerupRules.DROP_CHANCE)
 		{
 			spawnPowerup(wv, e.x + (rnd.nextDouble() - 0.5) * 90, e.y + (rnd.nextDouble() - 0.5) * 90);
 		}
@@ -1772,13 +1800,13 @@ final class ShooterGame
 	private void spawnPowerup(WorldView wv, double x, double y)
 	{
 		double r = rnd.nextDouble();
-		int type = r < 0.22 ? 0 : r < 0.42 ? 1 : r < 0.60 ? 2 : r < 0.73 ? 3 : r < 0.88 ? 4 : 5;
+		int type = r < 0.24 ? 0 : r < 0.44 ? 1 : r < 0.64 ? 2 : r < 0.75 ? 3 : r < 0.88 ? 4 : 5;
 		Powerup p = new Powerup();
 		p.type = type;
 		p.x = x;
 		p.y = y;
 		p.h = ground(wv, x, y);
-		p.t = 32;
+		p.t = PowerupRules.LIFETIME;
 		Model m = powerupModel(type);
 		if (m != null)
 		{
@@ -1807,12 +1835,13 @@ final class ShooterGame
 				}
 				break;
 			case 1:
-				instaKill = 20;
+				instaKill = PowerupRules.INSTA_KILL_TIME;
 				break;
 			case 2:
-				doublePoints = 20;
+				doublePoints = PowerupRules.DOUBLE_POINTS_TIME;
 				break;
 			case 3:
+				nukeKill = true;
 				for (Enemy e : new ArrayList<>(enemies))
 				{
 					if (e.dyingT >= 0)
@@ -1832,9 +1861,14 @@ final class ShooterGame
 						killEnemy(wv, e, false);
 					}
 				}
+				nukeKill = false;
+				points += PowerupRules.NUKE_POINTS;
+				score += PowerupRules.NUKE_POINTS;
 				break;
 			case 4:
-				health = Math.min(maxHealth, health + maxHealth / 2);
+				health = maxHealth;
+				points += PowerupRules.CARPENTER_POINTS;
+				score += PowerupRules.CARPENTER_POINTS;
 				break;
 			case 5:
 				if (!pap[gun])
@@ -1851,6 +1885,20 @@ final class ShooterGame
 			default:
 				break;
 		}
+		// Pickup feedback: screen flash + banner + expanding world ring, all tinted with the
+		// power-up colour. This is intentionally visual-only; the effect logic is above.
+		pickupFlash = 1.2;
+		pickupColor = t.color;
+		pickupText = t.name;
+		Blast b = new Blast();
+		b.x = p.x;
+		b.y = p.y;
+		b.h = p.h;
+		b.radius = 150;
+		b.maxT = 1.0;
+		b.t = 1.0;
+		b.color = t.color;
+		blasts.add(b);
 		notify("POWERUP: " + t.name);
 		playSound(SoundEffectID.WOTF_RAINBOW_POWERUP_RECIEVE);
 	}
@@ -2038,8 +2086,29 @@ final class ShooterGame
 			drawHoles(g, wv);
 			drawParticles(g, wv);
 			drawTracers(g, wv);
+			drawBlasts(g, wv);
 			drawPopups(g, wv);
 			drawSplats(g, wv);
+		}
+		// ADS focus vignette: darkens the screen edges while the right mouse is held.
+		if (aimT > 0.01)
+		{
+			int a = (int) (aimT * 105);
+			g.setPaint(new RadialGradientPaint(new Point2D.Float(ox + vw / 2f, oy + vh / 2f),
+				Math.max(vw, vh) * 0.72f, new float[]{0.35f, 1f},
+				new Color[]{new Color(0, 0, 0, 0), new Color(0, 0, 0, a)}));
+			g.fillRect(ox, oy, vw, vh);
+		}
+		if (pickupFlash > 0 && pickupColor != null)
+		{
+			float a = (float) Math.min(1, pickupFlash);
+			int strong = (int) (95 * a), soft = (int) (30 * a);
+			Color c = pickupColor;
+			g.setPaint(new RadialGradientPaint(new Point2D.Float(ox + vw / 2f, oy + vh / 2f),
+				Math.max(vw, vh) * 0.85f, new float[]{0f, 0.45f, 1f},
+				new Color[]{new Color(c.getRed(), c.getGreen(), c.getBlue(), strong),
+					new Color(c.getRed(), c.getGreen(), c.getBlue(), soft), new Color(0, 0, 0, 0)}));
+			g.fillRect(ox, oy, vw, vh);
 		}
 		drawHud(g, ox, oy, vw, vh);
 	}
@@ -2318,7 +2387,6 @@ final class ShooterGame
 
 	private void drawTracers(Graphics2D g, WorldView wv)
 	{
-		g.setStroke(new BasicStroke(2));
 		for (Tracer t : tracers)
 		{
 			int[] a = toScreen(t.x0, t.y0, t.h0);
@@ -2327,9 +2395,59 @@ final class ShooterGame
 			{
 				continue;
 			}
-			int alpha = (int) (220 * Math.min(1, t.t / 0.09));
-			g.setColor(new Color(t.color.getRed(), t.color.getGreen(), t.color.getBlue(), alpha));
-			g.drawLine(a[0], a[1], b[0], b[1]);
+			int alpha = (int) (220 * Math.min(1, t.t / (t.plasma ? 0.16 : 0.09)));
+			if (t.plasma)
+			{
+				g.setStroke(new BasicStroke(11, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+				g.setColor(new Color(t.color.getRed(), t.color.getGreen(), t.color.getBlue(), alpha / 7));
+				g.drawLine(a[0], a[1], b[0], b[1]);
+				g.setStroke(new BasicStroke(5, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+				g.setColor(new Color(t.color.getRed(), t.color.getGreen(), t.color.getBlue(), alpha / 3));
+				g.drawLine(a[0], a[1], b[0], b[1]);
+				g.setStroke(new BasicStroke(2, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+				g.setColor(new Color(235, 255, 220, alpha));
+				g.drawLine(a[0], a[1], b[0], b[1]);
+				g.fillOval(b[0] - 3, b[1] - 3, 6, 6);
+			}
+			else
+			{
+				g.setStroke(new BasicStroke(2));
+				g.setColor(new Color(t.color.getRed(), t.color.getGreen(), t.color.getBlue(), alpha));
+				g.drawLine(a[0], a[1], b[0], b[1]);
+			}
+		}
+		g.setStroke(new BasicStroke(1));
+	}
+
+	private void drawBlasts(Graphics2D g, WorldView wv)
+	{
+		for (Blast b : blasts)
+		{
+			int[] p = toScreen(b.x, b.y, b.h);
+			if (p == null)
+			{
+				continue;
+			}
+			double dist = Math.hypot(b.x - lastEx, b.y - lastEy);
+			double prog = 1 - Math.max(0, Math.min(1, b.t / b.maxT));
+			double maxR = b.radius * 460.0 / Math.max(120, dist);
+			double r = maxR * (0.18 + 0.82 * prog);
+			int alpha = (int) (230 * (1 - prog));
+			Color c = b.color == null ? new Color(120, 255, 100) : b.color;
+			g.setColor(new Color(c.getRed(), c.getGreen(), c.getBlue(), Math.max(0, alpha / 5)));
+			g.fillOval((int) (p[0] - r * 1.8), (int) (p[1] - r * 1.8), (int) (r * 3.6), (int) (r * 3.6));
+			g.setStroke(new BasicStroke((float) (2 + 4 * (1 - prog))));
+			g.setColor(new Color(c.getRed(), c.getGreen(), c.getBlue(), Math.max(0, alpha)));
+			g.drawOval((int) (p[0] - r), (int) (p[1] - r), (int) (r * 2), (int) (r * 2));
+			g.setColor(new Color(225, 255, 190, Math.max(0, alpha)));
+			g.fillOval((int) (p[0] - r * 0.22), (int) (p[1] - r * 0.22), (int) (r * 0.44), (int) (r * 0.44));
+			for (int i = 0; i < 12; i++)
+			{
+				double a = i * Math.PI / 6 + prog * 0.7;
+				double rr = r * (0.65 + 0.45 * ((i * 37) % 10) / 10.0);
+				g.setColor(new Color(c.getRed(), c.getGreen(), c.getBlue(), Math.max(0, alpha / 2)));
+				g.drawLine(p[0], p[1], (int) (p[0] + Math.cos(a) * rr), (int) (p[1] + Math.sin(a) * rr));
+			}
 		}
 		g.setStroke(new BasicStroke(1));
 	}
@@ -2445,14 +2563,19 @@ final class ShooterGame
 		float u = Math.max(0.75f, Math.min(1.5f, vh / 720f));
 		int cx = ox + vw / 2, cy = oy + vh / 2;
 
-		// Crosshair.
+		// Crosshair. ADS uses the sights, so fade the hip-fire crosshair away.
 		int gap = 4 + (int) (recoil * 10);
+		int crossAlpha = (int) (220 * (1 - 0.88 * aimT));
 		g.setStroke(new BasicStroke(2));
-		g.setColor(new Color(255, 255, 255, 220));
-		g.drawLine(cx - gap - 7, cy, cx - gap, cy);
-		g.drawLine(cx + gap, cy, cx + gap + 7, cy);
-		g.drawLine(cx, cy - gap - 7, cx, cy - gap);
-		g.drawLine(cx, cy + gap, cx, cy + gap + 7);
+		if (aimT < 0.75)
+		{
+			g.setColor(new Color(255, 255, 255, Math.max(0, crossAlpha)));
+			g.drawLine(cx - gap - 7, cy, cx - gap, cy);
+			g.drawLine(cx + gap, cy, cx + gap + 7, cy);
+			g.drawLine(cx, cy - gap - 7, cx, cy - gap);
+			g.drawLine(cx, cy + gap, cx, cy + gap + 7);
+		}
+		g.setColor(new Color(255, 255, 255, Math.max(0, crossAlpha)));
 		g.fillOval(cx - 1, cy - 1, 2, 2);
 		if (hitMark > 0)
 		{
@@ -2461,6 +2584,14 @@ final class ShooterGame
 			g.drawLine(cx + 12, cy - 12, cx + 6, cy - 6);
 			g.drawLine(cx - 12, cy + 12, cx - 6, cy + 6);
 			g.drawLine(cx + 12, cy + 12, cx + 6, cy + 6);
+		}
+		if (pickupFlash > 0 && pickupText != null)
+		{
+			int alpha = (int) (255 * Math.min(1, pickupFlash));
+			g.setFont(base.deriveFont(Font.BOLD, 22f * u));
+			centeredText(g, pickupText, cx, cy + (int) (66 * u),
+				new Color(pickupColor.getRed(), pickupColor.getGreen(), pickupColor.getBlue(), Math.max(0, alpha)));
+			g.setFont(base);
 		}
 		g.setStroke(new BasicStroke(1));
 
@@ -2626,11 +2757,12 @@ final class ShooterGame
 
 		// Controls hint at the very bottom.
 		g.setFont(base.deriveFont(Font.PLAIN, 10f * u));
-		centeredText(g, "WASD move   SHIFT run   SPACE jump   CLICK fire   R reload   E buy   1-7 / WHEEL weapons   BACKTICK pause",
+		centeredText(g, "WASD move   SHIFT run   SPACE jump   CLICK fire   RIGHT MOUSE aim   R reload   E buy   1-7 / WHEEL weapons   BACKTICK pause",
 			cx, oy + vh - (int) (8 * u), new Color(220, 220, 220, 170));
 
 		g.setFont(base);
-		drawGun(g, ox, oy, vw, vh);
+		ViewModelRenderer.draw(g, ox, oy, vw, vh, gn, aimT, bobT, switchT, reloadT,
+			recoil, flash, rayBlast, pap[gun], rnd);
 	}
 
 	private static void text(Graphics2D g, String s, int x, int y, Color c)
@@ -2645,294 +2777,5 @@ final class ShooterGame
 	{
 		int w = g.getFontMetrics().stringWidth(s);
 		text(g, s, x - w, y, c);
-	}
-
-	private static Color blend(Color a, Color b, double t)
-	{
-		return new Color(
-			(int) (a.getRed() + (b.getRed() - a.getRed()) * t),
-			(int) (a.getGreen() + (b.getGreen() - a.getGreen()) * t),
-			(int) (a.getBlue() + (b.getBlue() - a.getBlue()) * t));
-	}
-
-	private void drawGun(Graphics2D g, int ox, int oy, int vw, int vh)
-	{
-		Gun gn = guns[gun];
-		if (gn.mesh == null)
-		{
-			return;
-		}
-		double focal = vh * 1.1;
-		double bob = Math.sin(bobT * 9) * 0.5, sway = Math.cos(bobT * 4.5) * 0.6;
-		double drop = switchT / 0.35 * 14
-			+ (reloadT > 0 ? 6 * Math.sin(Math.min(1, reloadT / Math.max(0.01, gn.reload)) * Math.PI) : 0);
-		double kickBack = recoil * 3.5, kickUp = recoil * 0.22;
-		double baseX = 7.5 + sway, baseY = 5.5 + bob + drop, baseZ = 24 - kickBack;
-		double cu = Math.cos(-kickUp), su = Math.sin(-kickUp);
-		double cyr = Math.cos(-0.06), syr = Math.sin(-0.06);
-		int cx0 = ox + vw / 2, cy0 = oy + vh / 2;
-
-		List<double[]> polys = new ArrayList<>();
-		List<Color> colors = new ArrayList<>();
-		Color tint = pap[gun] ? new Color(255, 170, 50) : null;
-		for (Mesh.Face face : gn.mesh.faces)
-		{
-			int n = face.pts.length;
-			double[] xs = new double[n], ys = new double[n], zs = new double[n];
-			double depth = 0;
-			for (int i = 0; i < n; i++)
-			{
-				double[] p = face.pts[i];
-				double x = p[0], y = p[1], z = p[2];
-				double y1 = y * cu - z * su, z1 = y * su + z * cu;
-				double x2 = x * cyr + z1 * syr, z2 = -x * syr + z1 * cyr;
-				xs[i] = x2 + baseX;
-				ys[i] = y1 + baseY;
-				zs[i] = z2 + baseZ;
-				depth += zs[i];
-			}
-			double[] nrm = face.normal;
-			double ny1 = nrm[1] * cu - nrm[2] * su, nz1 = nrm[1] * su + nrm[2] * cu;
-			double nx2 = nrm[0] * cyr + nz1 * syr, nz2 = -nrm[0] * syr + nz1 * cyr;
-			if (nx2 * xs[0] + ny1 * ys[0] + nz2 * zs[0] >= 0)
-			{
-				continue;
-			}
-			double light = 0.35 + 0.65 * Math.max(0, -0.4 * nx2 - 0.75 * ny1 - 0.5 * nz2);
-			double[] poly = new double[2 * n + 1];
-			poly[0] = depth / n;
-			for (int i = 0; i < n; i++)
-			{
-				double z = Math.max(1, zs[i]);
-				poly[1 + 2 * i] = cx0 + xs[i] * focal / z;
-				poly[2 + 2 * i] = cy0 + ys[i] * focal / z;
-			}
-			polys.add(poly);
-			Color c = face.color;
-			c = new Color(clamp(c.getRed() * light), clamp(c.getGreen() * light), clamp(c.getBlue() * light));
-			if (tint != null)
-			{
-				c = blend(c, tint, 0.38);
-			}
-			colors.add(c);
-		}
-		Integer[] order = new Integer[polys.size()];
-		for (int i = 0; i < order.length; i++)
-		{
-			order[i] = i;
-		}
-		Arrays.sort(order, (a, b) -> Double.compare(polys.get(b)[0], polys.get(a)[0]));
-		for (int idx : order)
-		{
-			double[] poly = polys.get(idx);
-			int n = (poly.length - 1) / 2;
-			Polygon p = new Polygon();
-			for (int i = 0; i < n; i++)
-			{
-				p.addPoint((int) Math.round(poly[1 + 2 * i]), (int) Math.round(poly[2 + 2 * i]));
-			}
-			g.setColor(colors.get(idx));
-			g.fillPolygon(p);
-			g.setColor(colors.get(idx).darker());
-			g.drawPolygon(p);
-		}
-		if (flash > 0)
-		{
-			double[] t = gn.mesh.muzzle;
-			double y1 = t[1] * cu - t[2] * su, z1 = t[1] * su + t[2] * cu;
-			double x2 = t[0] * cyr + z1 * syr, z2 = -t[0] * syr + z1 * cyr;
-			double z = z2 + baseZ;
-			int mx = (int) (cx0 + (x2 + baseX) * focal / z), my = (int) (cy0 + (y1 + baseY) * focal / z);
-			int r = (int) (focal * 3.2 / z);
-			Polygon star = new Polygon();
-			double rot = rnd.nextDouble();
-			for (int i = 0; i < 16; i++)
-			{
-				double a = rot + i * Math.PI / 8, rr = (i % 2 == 0 ? r : r * 0.4);
-				star.addPoint(mx + (int) (Math.cos(a) * rr), my + (int) (Math.sin(a) * rr));
-			}
-			g.setColor(new Color(255, 170, 40, 220));
-			g.fillPolygon(star);
-			g.setColor(new Color(255, 250, 200, 240));
-			g.fillOval(mx - r / 3, my - r / 3, 2 * r / 3, 2 * r / 3);
-		}
-	}
-
-	private static int clamp(double v)
-	{
-		return (int) Math.max(0, Math.min(255, v));
-	}
-
-	// ---- gun models (view space: x right, y down, z forward; units roughly cm) ----
-
-	static final class Mesh
-	{
-		static final class Face
-		{
-			final double[][] pts;
-			final double[] normal;
-			final Color color;
-
-			Face(double[][] pts, double[] normal, Color color)
-			{
-				this.pts = pts;
-				this.normal = normal;
-				this.color = color;
-			}
-		}
-
-		final List<Face> faces = new ArrayList<>();
-		double[] muzzle = {0, 0, 0};
-
-		Mesh box(double x, double y, double z, double w, double h, double d, Color c)
-		{
-			double x0 = x - w / 2, x1 = x + w / 2, y0 = y - h / 2, y1 = y + h / 2, z0 = z - d / 2, z1 = z + d / 2;
-			quad(c, 0, 0, -1, x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0);
-			quad(c, 0, 0, 1, x0, y0, z1, x0, y1, z1, x1, y1, z1, x1, y0, z1);
-			quad(c, -1, 0, 0, x0, y0, z0, x0, y1, z0, x0, y1, z1, x0, y0, z1);
-			quad(c, 1, 0, 0, x1, y0, z0, x1, y0, z1, x1, y1, z1, x1, y1, z0);
-			quad(c, 0, -1, 0, x0, y0, z0, x0, y0, z1, x1, y0, z1, x1, y0, z0);
-			quad(c, 0, 1, 0, x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1);
-			return this;
-		}
-
-		Mesh tube(double x, double y, double z0, double z1, double r, Color c)
-		{
-			int n = 10;
-			for (int i = 0; i < n; i++)
-			{
-				double a0 = 2 * Math.PI * i / n, a1 = 2 * Math.PI * (i + 1) / n, am = (a0 + a1) / 2;
-				double xa = x + Math.cos(a0) * r, ya = y + Math.sin(a0) * r;
-				double xb = x + Math.cos(a1) * r, yb = y + Math.sin(a1) * r;
-				quad(c, Math.cos(am), Math.sin(am), 0, xa, ya, z0, xa, ya, z1, xb, yb, z1, xb, yb, z0);
-			}
-			double[][] front = new double[n][], back = new double[n][];
-			for (int i = 0; i < n; i++)
-			{
-				double a = 2 * Math.PI * i / n;
-				front[n - 1 - i] = new double[]{x + Math.cos(a) * r, y + Math.sin(a) * r, z1};
-				back[i] = new double[]{x + Math.cos(a) * r, y + Math.sin(a) * r, z0};
-			}
-			faces.add(new Face(front, new double[]{0, 0, 1}, c.darker()));
-			faces.add(new Face(back, new double[]{0, 0, -1}, c));
-			return this;
-		}
-
-		Mesh muzzle(double x, double y, double z)
-		{
-			muzzle = new double[]{x, y, z};
-			return this;
-		}
-
-		private void quad(Color c, double nx, double ny, double nz, double... v)
-		{
-			faces.add(new Face(new double[][]{
-				{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, {v[6], v[7], v[8]}, {v[9], v[10], v[11]}},
-				new double[]{nx, ny, nz}, c));
-		}
-	}
-
-	private static Gun[] buildGuns()
-	{
-		Color steel = new Color(105, 110, 120), dark = new Color(62, 65, 72),
-			wood = new Color(120, 72, 36), gold = new Color(200, 160, 60),
-			polymer = new Color(78, 88, 70), glass = new Color(40, 90, 120),
-			green = new Color(70, 200, 90), acid = new Color(150, 255, 120);
-
-		Mesh pistol = new Mesh()
-			.box(0, 0, 4, 3, 3.2, 17, steel)
-			.box(0, 2.2, 3, 2.6, 1.4, 14, dark)
-			.box(0, 6.5, -2, 2.8, 8, 3.6, dark)
-			.box(0, 3.6, 2.5, 0.6, 2, 0.6, gold)
-			.box(0, -1.9, -3.5, 1, 0.7, 1, dark)
-			.box(0, -1.9, 11.5, 0.5, 0.7, 0.6, gold)
-			.tube(0, 0, 12.5, 13.6, 0.8, dark)
-			.muzzle(0, 0, 14);
-
-		Mesh smg = new Mesh()
-			.box(0, 0, 4, 4, 4.4, 20, polymer)
-			.box(0, -2.6, 4, 2, 0.9, 14, dark)
-			.box(0, 7.5, 7, 2.4, 11, 3.2, dark)
-			.box(0, 5.5, -2, 2.6, 7, 3.2, polymer)
-			.box(0, 1, -10, 1.6, 2.6, 8, dark)
-			.box(0, 2.2, -14.5, 2.6, 5, 1.6, dark)
-			.tube(0, -0.6, 14, 22, 1.0, dark)
-			.muzzle(0, -0.6, 22.5);
-
-		Mesh shotgun = new Mesh()
-			.tube(0, -1.4, -2, 34, 1.3, steel)
-			.tube(0, 1.3, 0, 30, 1.0, dark)
-			.box(0, 2, 14, 3.4, 2.8, 11, wood)
-			.box(0, 0, -6, 3.6, 4.6, 12, dark)
-			.box(0, 4.5, -10, 2.8, 6, 3.4, wood)
-			.box(0, 3.5, -20, 3, 6, 14, wood)
-			.box(0, -2.9, 32, 0.6, 0.8, 0.6, gold)
-			.muzzle(0, -1.4, 34.5);
-
-		Mesh rifle = new Mesh()
-			.box(0, 0, 0, 3.6, 4.6, 20, steel)
-			.tube(0, -0.8, 10, 40, 0.9, dark)
-			.box(0, 0.8, 16, 3, 3, 14, wood)
-			.tube(0, -4.6, -4, 10, 1.6, dark)
-			.tube(0, -4.6, 9.8, 10.4, 1.4, glass)
-			.box(0, -3, 0, 1, 1.4, 6, dark)
-			.box(0, 7, 2, 2.4, 9, 4, dark)
-			.box(0, 5, -9, 2.6, 6, 3.2, wood)
-			.box(0, 2.5, -19, 3, 6.5, 16, wood)
-			.muzzle(0, -0.8, 40.5);
-
-		Mesh lmg = new Mesh()
-			.box(0, 0, 2, 4.6, 5.2, 27, steel)
-			.box(0, -2.9, 3, 2.4, 1.2, 20, dark)
-			.box(0, 7.2, 6, 3, 12, 4.2, dark)
-			.box(0, 5.6, -5, 3, 7, 3.6, wood)
-			.tube(0, -0.6, 16, 43, 1.5, dark)
-			.box(0, 3.2, 16, 3.6, 3.2, 13, steel)
-			.box(0, 9.2, 7, 4.6, 5, 6, dark)
-			.box(0, 8.6, 17, 0.9, 4, 6, dark)
-			.box(0, 8.6, -9, 0.9, 4, 6, dark)
-			.box(0, 2.5, -20, 3, 6.5, 15, wood)
-			.muzzle(0, -0.6, 43.5);
-
-		Mesh sniper = new Mesh()
-			.box(0, 0, 4, 3.4, 4.2, 25, steel)
-			.tube(0, -0.5, 14, 51, 0.85, dark)
-			.box(0, 1.2, 21, 2.8, 2.8, 13, wood)
-			.tube(0, -5.2, 0, 18, 1.5, dark)
-			.tube(0, -5.2, 17.8, 18.7, 1.25, glass)
-			.box(0, -3.1, 8, 1, 1.6, 7, dark)
-			.box(0, 7.1, 0, 2.6, 10, 4, wood)
-			.box(0, 4.2, -12, 3, 7, 16, wood)
-			.box(0, 2.8, -23, 3, 7, 10, dark)
-			.box(0, -2.9, 49, 0.6, 0.8, 0.6, gold)
-			.muzzle(0, -0.5, 51.5);
-
-		Mesh ray = new Mesh()
-			.box(0, 0, 4, 4.2, 5, 23, polymer)
-			.tube(0, -1, 12, 31, 1.6, green)
-			.tube(0, -1, 30.5, 33.5, 2.8, acid)
-			.box(0, 3.6, 10, 3, 3, 11, new Color(45, 120, 60))
-			.box(0, 6.8, -2, 2.6, 8, 4, dark)
-			.box(0, 2, -5, 3, 5, 10, polymer)
-			.box(0, -2.1, 6, 0.8, 1, 13, gold)
-			.tube(0, -3.4, 16, 20, 1.0, dark)
-			.muzzle(0, -1, 34);
-
-		return new Gun[]{
-			new Gun("Pistol", 40, 1, 0.26, 0.004, false, 12, 1.1, 0.35, 0, 0,
-				new Color(255, 230, 160), pistol),
-			new Gun("SMG", 20, 1, 0.075, 0.02, true, 30, 1.5, 0.14, 1200, 0,
-				new Color(255, 240, 180), smg),
-			new Gun("Shotgun", 16, 8, 0.85, 0.055, false, 8, 2.1, 0.9, 1800, 0,
-				new Color(255, 170, 90), shotgun),
-			new Gun("Assault Rifle", 46, 1, 0.11, 0.012, true, 30, 1.6, 0.26, 3000, 0,
-				new Color(255, 230, 140), rifle),
-			new Gun("LMG", 52, 1, 0.085, 0.028, true, 100, 3.2, 0.32, 5000, 0,
-				new Color(255, 200, 120), lmg),
-			new Gun("Sniper", 180, 1, 0.9, 0.0015, false, 5, 2.2, 1.1, 6500, 0,
-				new Color(240, 245, 255), sniper),
-			new Gun("Ray Gun", 210, 1, 0.24, 0.008, false, 20, 2.0, 0.7, 10000, 90,
-				new Color(150, 255, 120), ray),
-		};
 	}
 }

@@ -147,8 +147,10 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	private Cursor savedCursor;
 	private Point center;
 
-	private volatile boolean mouseFire;
+	private volatile boolean mouseFire, mouseAim;
 	private volatile float[] eyeCam;
+	private volatile long lastWheelNanos;
+	private java.awt.Canvas wheelCanvas;
 	private volatile boolean chatOpen;
 	private final List<Overlay> hiddenOverlays = new ArrayList<>();
 	private int baseGpuFlags = -1;
@@ -186,6 +188,11 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			{
 				mouseFire = true;
 			}
+			// Hold RMB for iron sights / ADS. The game reads this flag on the client thread.
+			if (e.getButton() == MouseEvent.BUTTON3)
+			{
+				mouseAim = true;
+			}
 			lastX = Integer.MIN_VALUE;
 			e.consume();
 			return e;
@@ -206,6 +213,10 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			if (e.getButton() == MouseEvent.BUTTON1)
 			{
 				mouseFire = false;
+			}
+			if (e.getButton() == MouseEvent.BUTTON3)
+			{
+				mouseAim = false;
 			}
 			e.consume();
 			return e;
@@ -277,18 +288,73 @@ public class FpsModePlugin extends Plugin implements KeyListener
 
 	private final MouseWheelListener wheel = e ->
 	{
-		if (active && game != null)
+		if (active)
 		{
-			int dir = e.getWheelRotation() > 0 ? 1 : -1;
-			clientThread.invokeLater(() -> game.cycleGun(dir));
-			e.consume();
+			wheelTurn(e.getWheelRotation());
 		}
-		else if (phase == Phase.MENU)
+		if (active || phase == Phase.MENU)
 		{
 			e.consume();
 		}
 		return e;
 	};
+
+	// RuneLite's wheel dispatch can be swallowed by camera/other plugins. Keep a direct AWT
+	// listener as well; the timestamp guard prevents a single notch cycling twice.
+	private final java.awt.event.MouseWheelListener canvasWheel = e ->
+	{
+		if (active)
+		{
+			wheelTurn(e.getWheelRotation());
+			e.consume();
+		}
+	};
+
+	private void wheelTurn(int rotation)
+	{
+		if (!active || game == null || rotation == 0)
+		{
+			return;
+		}
+		long now = System.nanoTime();
+		if (now - lastWheelNanos < 25_000_000L)
+		{
+			return;
+		}
+		lastWheelNanos = now;
+		int dir = rotation > 0 ? 1 : -1;
+		clientThread.invokeLater(() ->
+		{
+			if (active && game != null)
+			{
+				game.cycleGun(dir);
+			}
+		});
+	}
+
+	private void bindCanvasWheel()
+	{
+		java.awt.Canvas c = client.getCanvas();
+		if (c == null || c == wheelCanvas)
+		{
+			return;
+		}
+		if (wheelCanvas != null)
+		{
+			wheelCanvas.removeMouseWheelListener(canvasWheel);
+		}
+		wheelCanvas = c;
+		c.addMouseWheelListener(canvasWheel);
+	}
+
+	private void unbindCanvasWheel()
+	{
+		if (wheelCanvas != null)
+		{
+			wheelCanvas.removeMouseWheelListener(canvasWheel);
+			wheelCanvas = null;
+		}
+	}
 
 	@Provides
 	FpsModeConfig provideConfig(ConfigManager configManager)
@@ -315,6 +381,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		keyManager.registerKeyListener(this);
 		mouseManager.registerMouseListener(mouse);
 		mouseManager.registerMouseWheelListener(wheel);
+		bindCanvasWheel();
 		renderCallbackManager.register(hideSelf);
 		overlayManager.add(fuelOverlay);
 	}
@@ -325,6 +392,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		keyManager.unregisterKeyListener(this);
 		mouseManager.unregisterMouseListener(mouse);
 		mouseManager.unregisterMouseWheelListener(wheel);
+		unbindCanvasWheel();
 		renderCallbackManager.unregister(hideSelf);
 		overlayManager.remove(fuelOverlay);
 		clientThread.invokeLater(() ->
@@ -501,7 +569,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		takeLook();
 		lastX = Integer.MIN_VALUE;
 		lastNanos = System.nanoTime();
-		mouseFire = false;
+		mouseFire = mouseAim = false;
 		updateEye(wv);
 		game.start(wv, wx, wy);
 		beginSession(inner, wv);
@@ -538,7 +606,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		takeLook();
 		lastX = Integer.MIN_VALUE;
 		lastNanos = System.nanoTime();
-		mouseFire = false;
+		mouseFire = mouseAim = false;
 		updateEye(wv);
 		game.attach(wv);
 		beginSession(inner, wv);
@@ -557,6 +625,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		hideOverlays();
 		active = true;
 		phase = Phase.PLAYING;
+		bindCanvasWheel();
 		lockMouse(config.lockMouse());
 		lockCheck = androidLock ? 60 : 0;
 	}
@@ -633,7 +702,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	private void clearKeys()
 	{
 		fwd = back = left = right = run = jump = turnL = turnR = lookU = lookD = false;
-		mouseFire = false;
+		mouseFire = mouseAim = false;
 		takeLook();
 		lastX = Integer.MIN_VALUE;
 	}
@@ -795,7 +864,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		{
 			return;
 		}
-		if (game.update(dt, wv, wx, wy, eyeHeight, air, yaw, pitch, trigger,
+		if (game.update(dt, wv, wx, wy, eyeHeight, air, yaw, pitch, trigger, mouseAim,
 			fwd || back || left || right))
 		{
 			int r = game.round, sc = game.score, k = game.kills;
@@ -942,7 +1011,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			return false;
 		}
 		int a = fl[ax][ay], b = fl[bx][by];
-		if ((b & CollisionDataFlag.BLOCK_MOVEMENT_FULL) != 0)
+		if ((b & (CollisionDataFlag.BLOCK_MOVEMENT_FULL | CollisionDataFlag.BLOCK_MOVEMENT_FLOOR)) != 0)
 		{
 			return false;
 		}
