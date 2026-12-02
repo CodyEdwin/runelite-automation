@@ -524,12 +524,17 @@ final class ShooterGame
 		for (int k = 1; k <= guns.length; k++)
 		{
 			int j = ((gun + dir * k) % guns.length + guns.length) % guns.length;
+			if (j == gun)
+			{
+				continue;
+			}
 			if (owned[j] || settings.mode == MODE_SANDBOX)
 			{
 				selectGun(j);
 				return;
 			}
 		}
+		notify("Only the pistol is owned. Buy another weapon at a gun station.");
 	}
 
 	void reload()
@@ -1360,13 +1365,15 @@ final class ShooterGame
 			double gr = ground(wv, e.x, e.y);
 			double top = gr - e.height;
 			double h = eyeH + hz * t;
-			if (h < top - 30 || h > gr + 30)
+			// Strict vertical hitbox: aiming above the model top (or below the feet) is a miss.
+			// The old +-30 unit slack made shots a full head above the zombie register as headshots.
+			if (h < top - 1.5 || h > gr + 4)
 			{
 				continue;
 			}
 			bestT = t;
 			target = e;
-			head = h < top + e.height * 0.24;
+			head = h < top + e.height * 0.15;
 		}
 		double max = 2400;
 		double limit = target == null ? max : Math.min(max, bestT - 6);
