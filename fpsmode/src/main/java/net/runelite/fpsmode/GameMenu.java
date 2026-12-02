@@ -44,6 +44,7 @@ final class GameMenu
 	final ShooterGame.Settings settings = new ShooterGame.Settings();
 
 	volatile int mouseX = -1, mouseY = -1;
+	private String autoProfile = "AUTO: DESKTOP";
 	private boolean canResume, dead, hasGame;
 	private double anim;
 
@@ -51,6 +52,11 @@ final class GameMenu
 	{
 		this.client = client;
 		this.game = game;
+	}
+
+	void setAutoProfile(String profile)
+	{
+		autoProfile = profile;
 	}
 
 	void state(boolean canResume, boolean dead, boolean hasGame)
@@ -172,6 +178,10 @@ final class GameMenu
 			right(g, ">", rx + colW - (int) (12 * u), by + rowH / 2 + (int) (5 * u), new Color(160, 160, 170));
 		}
 
+		g.setFont(base.deriveFont(Font.PLAIN, 10f * u));
+		text(g, autoProfile, rx, contentTop + 5 * (rowH + rowGap) + (int) (12 * u),
+			new Color(150, 190, 150));
+
 		// Bottom controls.
 		Button start = find(ACT_START);
 		Button newGame = find(ACT_NEW);
@@ -181,6 +191,8 @@ final class GameMenu
 		drawAction(g, quit, base, u, GREY, mouseX, mouseY);
 
 		g.setFont(base.deriveFont(Font.PLAIN, 10f * u));
+		center(g, "PARTY CO-OP: join a RuneLite party, then start together (lowest member hosts).",
+			px + pw / 2, py + ph - (int) (128 * u), new Color(150, 200, 160), null);
 		String help = "WASD move   SHIFT run   SPACE jump   CLICK fire   R reload   E buy   "
 			+ "1-7 or WHEEL switch gun   BACKTICK pause/resume";
 		center(g, help, px + pw / 2, py + ph - (int) (112 * u), new Color(185, 185, 195), null);

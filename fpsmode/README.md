@@ -50,6 +50,32 @@ round-based survival loop with shops, perks, power-ups, bosses and a full viewmo
 | `FpsCallbacks.java` | `DrawCallbacks` wrapper that swaps the scene camera to the FPS eye. |
 | `GameMenu.java` | Start/settings/death menu. |
 
+## Party co-op / multiplayer
+
+Multiplayer uses RuneLite's built-in Party service, so there is no extra server to host.
+
+- Everyone joins the same RuneLite party before starting FPS Mode.
+- The lowest party member id at game start becomes the host.
+- The host simulates rounds, zombies, power-ups and damage; clients send hits and pickups and
+  render the host's snapshots.
+- Party members should be on the same world and near each other; the host's zombie coordinates
+  are real world coordinates.
+- Shops, weapons, points and health remain local per player. Power-ups and shared zombie/round
+  state come from the host.
+- Start the game on every device. A client waits for the host's first snapshot.
+- Host migration mid-game is not implemented yet; if the host leaves, restart the session.
+
+The `Party co-op` config item turns this off for solo play.
+
+## Auto-configure Windows / Android
+
+On startup the plugin detects the device and applies a sensible baseline:
+
+- **Android:** 18 concurrent zombies, sensitivity 45, mouse lock on.
+- **Windows:** 24 concurrent zombies, sensitivity 35, mouse lock on.
+- The menu shows `AUTO: ANDROID`, `AUTO: WINDOWS` or `AUTO: DESKTOP`.
+- Turn `Auto-configure device` off in the plugin config to keep manual settings.
+
 ## BO1 mechanics used
 
 - Solo counts: `6, 8, 13, 18, 24, 27, 28, 28, 29` for rounds 1–9, then

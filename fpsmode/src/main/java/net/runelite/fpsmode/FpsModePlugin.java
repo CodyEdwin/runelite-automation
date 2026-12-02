@@ -44,6 +44,11 @@ import net.runelite.client.input.MouseWheelListener;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.PluginManager;
+import net.runelite.client.party.PartyService;
+import net.runelite.client.party.WSClient;
+import net.runelite.client.events.PartyChanged;
+import net.runelite.client.party.events.UserJoin;
+import net.runelite.client.party.events.UserPart;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayManager;
@@ -108,9 +113,19 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	@Inject
 	private PluginManager pluginManager;
 
+	@Inject
+	private PartyService partyService;
+
+	@Inject
+	private WSClient wsClient;
+
+	@Inject
+	private ConfigManager configManager;
+
 	private final FuelOverlay fuelOverlay = new FuelOverlay();
 	private ShooterGame game;
 	private GameMenu menu;
+	private FpsMultiplayer multiplayer;
 
 	private volatile Phase phase = Phase.OFF;
 	private Phase menuReturn = Phase.OFF;
@@ -378,6 +393,12 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		}
 		game = new ShooterGame(client);
 		menu = new GameMenu(client, game);
+		multiplayer = new FpsMultiplayer(client, clientThread, partyService, config);
+		wsClient.registerMessage(FpsStateUpdate.class);
+		wsClient.registerMessage(FpsDamageUpdate.class);
+		wsClient.registerMessage(FpsPickupUpdate.class);
+		wsClient.registerMessage(FpsPresenceUpdate.class);
+		autoConfigure();
 		keyManager.registerKeyListener(this);
 		mouseManager.registerMouseListener(mouse);
 		mouseManager.registerMouseWheelListener(wheel);
@@ -394,6 +415,14 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		mouseManager.unregisterMouseWheelListener(wheel);
 		unbindCanvasWheel();
 		renderCallbackManager.unregister(hideSelf);
+		wsClient.unregisterMessage(FpsStateUpdate.class);
+		wsClient.unregisterMessage(FpsDamageUpdate.class);
+		wsClient.unregisterMessage(FpsPickupUpdate.class);
+		wsClient.unregisterMessage(FpsPresenceUpdate.class);
+		if (multiplayer != null)
+		{
+			multiplayer.detach();
+		}
 		overlayManager.remove(fuelOverlay);
 		clientThread.invokeLater(() ->
 		{
@@ -572,6 +601,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		mouseFire = mouseAim = false;
 		updateEye(wv);
 		game.start(wv, wx, wy);
+		game.setMultiplayer(multiplayer);
+		multiplayer.attach(game);
 		beginSession(inner, wv);
 		message("Zombie survival started. Backtick pauses instantly; M opens the menu.");
 	}
@@ -609,6 +640,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		mouseFire = mouseAim = false;
 		updateEye(wv);
 		game.attach(wv);
+		game.setMultiplayer(multiplayer);
+		multiplayer.attach(game);
 		beginSession(inner, wv);
 		message("Game resumed: round " + game.round + ".");
 	}
@@ -644,6 +677,10 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		active = false;
 		phase = Phase.PAUSED;
 		game.detach();
+		if (multiplayer != null)
+		{
+			multiplayer.detach();
+		}
 		restoreNormal();
 		clearKeys();
 		if (msg != null)
@@ -654,6 +691,10 @@ public class FpsModePlugin extends Plugin implements KeyListener
 
 	private void quitGame()
 	{
+		if (multiplayer != null)
+		{
+			multiplayer.detach();
+		}
 		if (game != null)
 		{
 			game.stop();
@@ -872,11 +913,19 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			int r = game.round, sc = game.score, k = game.kills;
 			active = false;
 			phase = Phase.DEAD;
+			if (multiplayer != null)
+			{
+				multiplayer.detach();
+			}
 			game.detach();
 			restoreNormal();
 			message("You died on round " + r + ". Score " + sc + ", kills " + k + ".");
 			openMenu(Phase.DEAD);
 			return;
+		}
+		if (multiplayer != null)
+		{
+			multiplayer.tick();
 		}
 		String pending = game.takeMessage();
 		if (pending != null)
@@ -1227,6 +1276,87 @@ public class FpsModePlugin extends Plugin implements KeyListener
 				g.drawString(String.format("Jetpack %.1fs", fuel), bx, by - 3);
 			}
 			return null;
+		}
+	}
+
+	private void autoConfigure()
+	{
+		if (!config.autoConfigure() || menu == null)
+		{
+			return;
+		}
+		boolean android = takeDelta != null;
+		boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+		menu.settings.maxZombies = android ? 18 : 24;
+		menu.settings.blood = true;
+		menu.settings.holes = true;
+		configManager.setConfiguration("fpsmode", "lockMouse", true);
+		configManager.setConfiguration("fpsmode", "sensitivity", android ? 45 : 35);
+		configManager.setConfiguration("fpsmode", "invertY", false);
+		menu.setAutoProfile(android ? "AUTO: ANDROID" : windows ? "AUTO: WINDOWS" : "AUTO: DESKTOP");
+		log.info("FPS Mode auto-configured for {}", android ? "Android" : windows ? "Windows" : "desktop");
+	}
+
+	@Subscribe
+	public void onPartyChanged(PartyChanged event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.partyChanged();
+		}
+	}
+
+	@Subscribe
+	public void onUserJoin(UserJoin event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.partyChanged();
+		}
+	}
+
+	@Subscribe
+	public void onUserPart(UserPart event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.partyChanged();
+		}
+	}
+
+	@Subscribe
+	public void onFpsState(FpsStateUpdate event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.onState(event);
+		}
+	}
+
+	@Subscribe
+	public void onFpsDamage(FpsDamageUpdate event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.onDamage(event);
+		}
+	}
+
+	@Subscribe
+	public void onFpsPickup(FpsPickupUpdate event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.onPickup(event);
+		}
+	}
+
+	@Subscribe
+	public void onFpsPresence(FpsPresenceUpdate event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.onPresence(event);
 		}
 	}
 

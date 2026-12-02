@@ -11,8 +11,10 @@ import java.awt.geom.Point2D;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Random;
 import net.runelite.api.Actor;
@@ -141,7 +143,7 @@ final class ShooterGame
 		Kind kind;
 		RuneLiteObject obj;
 		double x, y;
-		int hp, maxHp, height, radius;
+		int hp, maxHp, height, radius, netId;
 		double attackCd = 0.8, animT, dyingT = -1, bloodT, stuckT;
 		int anim = -1, seed;
 	}
@@ -160,7 +162,7 @@ final class ShooterGame
 
 	private static final class Powerup
 	{
-		int type;
+		int type, netId;
 		double x, y, h, t = PowerupRules.LIFETIME;
 		RuneLiteObject obj;
 	}
@@ -268,6 +270,9 @@ final class ShooterGame
 	private String pickupText;
 
 	private final ZombieFlow navigation = new ZombieFlow();
+	private FpsMultiplayer multiplayer;
+	private int nextNetId = 1;
+	private final Set<Integer> pickedPowerups = new HashSet<>();
 	private boolean headMark, triggerWasDown, speedCola, doubleTap;
 	private double lastEx, lastEy;
 	private String pending;
@@ -280,6 +285,26 @@ final class ShooterGame
 	void configure(Settings s)
 	{
 		settings.copyFrom(s);
+	}
+
+	void setMultiplayer(FpsMultiplayer multiplayer)
+	{
+		this.multiplayer = multiplayer;
+	}
+
+	boolean isMultiplayerClient()
+	{
+		return multiplayer != null && multiplayer.isClient();
+	}
+
+	boolean isMultiplayerHost()
+	{
+		return multiplayer != null && multiplayer.isHost();
+	}
+
+	boolean isAttached()
+	{
+		return attached;
 	}
 
 	boolean hasSavedGame()
@@ -852,140 +877,151 @@ final class ShooterGame
 			reloadT -= dt * 0.45;
 		}
 
-		if (!roundActive)
+		boolean remoteClient = isMultiplayerClient();
+		if (!remoteClient)
 		{
-			roundBreak -= dt;
-			if (roundBreak <= 0)
+			if (!roundActive)
 			{
-				beginRound(round + 1);
-			}
-		}
-		else
-		{
-			spawnCd -= dt;
-			int alive = aliveCount();
-			if (spawned < toSpawn && spawnCd <= 0 && alive < aliveCap())
-			{
-				if (spawn(wv, ex, ey))
+				roundBreak -= dt;
+				if (roundBreak <= 0)
 				{
-					spawned++;
-				}
-				spawnCd = bossRound ? 1.6 : WaveRules.spawnDelay(round);
-			}
-			// Re-check after spawning: the last spawn of a round must not end it immediately.
-			if (spawned >= toSpawn && aliveCount() == 0)
-			{
-				endRound();
-			}
-		}
-
-		double baseX = wv.getBaseX() * 128.0, baseY = wv.getBaseY() * 128.0;
-		int maxX = wv.getSizeX() * 128, maxY = wv.getSizeY() * 128;
-		for (Iterator<Enemy> enemyIt = enemies.iterator(); enemyIt.hasNext(); )
-		{
-			Enemy e = enemyIt.next();
-			if (e.dyingT >= 0)
-			{
-				if ((e.dyingT -= dt) < 0)
-				{
-					if (e.obj != null)
-					{
-						e.obj.setActive(false);
-						e.obj = null;
-					}
-					enemyIt.remove();
-				}
-				continue;
-			}
-			double lx = e.x - baseX, ly = e.y - baseY;
-			if (lx < 128 || ly < 128 || lx >= maxX - 128 || ly >= maxY - 128)
-			{
-				relocate(wv, e, ex, ey);
-				lx = e.x - baseX;
-				ly = e.y - baseY;
-			}
-			double dx = ex - e.x, dy = ey - e.y, dist = Math.hypot(dx, dy);
-			if (dist > 26 * 128)
-			{
-				// The player ran far away; bring this straggler back into the fight.
-				relocate(wv, e, ex, ey);
-				lx = e.x - baseX;
-				ly = e.y - baseY;
-				dx = ex - e.x;
-				dy = ey - e.y;
-				dist = Math.hypot(dx, dy);
-			}
-			e.animT -= dt;
-			e.bloodT = Math.max(0, e.bloodT - dt);
-			boolean visible = dist > REACH || navigation.canSee(wv, e.x, e.y, ex, ey);
-			if (dist > REACH || !visible)
-			{
-				if (e.animT <= 0)
-				{
-					e.animT = play(e, e.kind.walk, true);
-				}
-				double roundSpeed = 1.0 + Math.min(0.6, Math.max(0, round - 1) * 0.025);
-				double speed = e.kind.speed * roundSpeed * (settings.mode == MODE_HARDCORE ? 1.15
-					: settings.mode == MODE_CASUAL ? 0.9 : 1.0);
-				double step = speed * dt;
-				double[] target = navigation.nextTarget(wv, e.x, e.y, ex, ey);
-				boolean reachable = target != null;
-				boolean moved = false;
-				if (reachable)
-				{
-					double tx = target[0], ty = target[1];
-					double ddx = tx - e.x, ddy = ty - e.y, dd = Math.hypot(ddx, ddy);
-					if (dd > 0.5)
-					{
-						double mx = ddx / dd * Math.min(step, dd);
-						double my = ddy / dd * Math.min(step, dd);
-						double lx2 = e.x - baseX, ly2 = e.y - baseY;
-						if (FpsModePlugin.canMove(wv, lx2, ly2, lx2 + mx + Math.signum(mx) * 18, ly2))
-						{
-							e.x += mx;
-							moved = true;
-						}
-						if (FpsModePlugin.canMove(wv, e.x - baseX, ly2, e.x - baseX, ly2 + my + Math.signum(my) * 18))
-						{
-							e.y += my;
-							moved = true;
-						}
-					}
-				}
-				if (moved)
-				{
-					e.stuckT = 0;
-				}
-				else if ((e.stuckT += dt) > 3.0)
-				{
-					e.stuckT = 0;
-					relocate(wv, e, ex, ey);
-					dx = ex - e.x;
-					dy = ey - e.y;
+					beginRound(round + 1);
 				}
 			}
 			else
 			{
-				e.stuckT = 0;
-				if (air < 170 && invuln <= 0 && (e.attackCd -= dt) <= 0)
+				spawnCd -= dt;
+				int alive = aliveCount();
+				if (spawned < toSpawn && spawnCd <= 0 && alive < aliveCap())
 				{
-					e.attackCd = e.kind.boss ? 1.25 : 1.7;
-					e.animT = play(e, e.kind.attack, true);
-					int dmg = (int) (e.kind.damage * (settings.mode == MODE_CASUAL ? 0.6
-						: settings.mode == MODE_HARDCORE ? 1.5 : settings.mode == MODE_SANDBOX ? 0.3 : 1.0))
-						+ rnd.nextInt(4);
-					damagePlayer(dmg);
-					playSound(SoundEffectID.ZOMBIE_ATTACK);
+					if (spawn(wv, ex, ey))
+					{
+						spawned++;
+					}
+					spawnCd = bossRound ? 1.6 : WaveRules.spawnDelay(round);
 				}
-				else if (e.animT <= 0)
+				// Re-check after spawning: the last spawn of a round must not end it immediately.
+				if (spawned >= toSpawn && aliveCount() == 0)
 				{
-					e.animT = play(e, e.kind.ready, true);
+					endRound();
 				}
 			}
-			if (e.obj != null)
+		}
+
+		double baseX = wv.getBaseX() * 128.0, baseY = wv.getBaseY() * 128.0;
+		if (remoteClient)
+		{
+			updateRemoteEnemies(dt, wv, air);
+		}
+		else
+		{
+			int maxX = wv.getSizeX() * 128, maxY = wv.getSizeY() * 128;
+			for (Iterator<Enemy> enemyIt = enemies.iterator(); enemyIt.hasNext(); )
 			{
-				e.obj.setLocation(new LocalPoint((int) (e.x - baseX), (int) (e.y - baseY), wv), wv.getPlane());
-				e.obj.setOrientation((int) Math.round(Math.atan2(-dx, -dy) * 2048 / (2 * Math.PI)) & 2047);
+				Enemy e = enemyIt.next();
+				if (e.dyingT >= 0)
+				{
+					if ((e.dyingT -= dt) < 0)
+					{
+						if (e.obj != null)
+						{
+							e.obj.setActive(false);
+							e.obj = null;
+						}
+						enemyIt.remove();
+					}
+					continue;
+				}
+				double lx = e.x - baseX, ly = e.y - baseY;
+				if (lx < 128 || ly < 128 || lx >= maxX - 128 || ly >= maxY - 128)
+				{
+					relocate(wv, e, ex, ey);
+					lx = e.x - baseX;
+					ly = e.y - baseY;
+				}
+				double dx = ex - e.x, dy = ey - e.y, dist = Math.hypot(dx, dy);
+				if (dist > 26 * 128)
+				{
+					// The player ran far away; bring this straggler back into the fight.
+					relocate(wv, e, ex, ey);
+					lx = e.x - baseX;
+					ly = e.y - baseY;
+					dx = ex - e.x;
+					dy = ey - e.y;
+					dist = Math.hypot(dx, dy);
+				}
+				e.animT -= dt;
+				e.bloodT = Math.max(0, e.bloodT - dt);
+				boolean visible = dist > REACH || navigation.canSee(wv, e.x, e.y, ex, ey);
+				if (dist > REACH || !visible)
+				{
+					if (e.animT <= 0)
+					{
+						e.animT = play(e, e.kind.walk, true);
+					}
+					double roundSpeed = 1.0 + Math.min(0.6, Math.max(0, round - 1) * 0.025);
+					double speed = e.kind.speed * roundSpeed * (settings.mode == MODE_HARDCORE ? 1.15
+						: settings.mode == MODE_CASUAL ? 0.9 : 1.0);
+					double step = speed * dt;
+					double[] target = navigation.nextTarget(wv, e.x, e.y, ex, ey);
+					boolean reachable = target != null;
+					boolean moved = false;
+					if (reachable)
+					{
+						double tx = target[0], ty = target[1];
+						double ddx = tx - e.x, ddy = ty - e.y, dd = Math.hypot(ddx, ddy);
+						if (dd > 0.5)
+						{
+							double mx = ddx / dd * Math.min(step, dd);
+							double my = ddy / dd * Math.min(step, dd);
+							double lx2 = e.x - baseX, ly2 = e.y - baseY;
+							if (FpsModePlugin.canMove(wv, lx2, ly2, lx2 + mx + Math.signum(mx) * 18, ly2))
+							{
+								e.x += mx;
+								moved = true;
+							}
+							if (FpsModePlugin.canMove(wv, e.x - baseX, ly2, e.x - baseX, ly2 + my + Math.signum(my) * 18))
+							{
+								e.y += my;
+								moved = true;
+							}
+						}
+					}
+					if (moved)
+					{
+						e.stuckT = 0;
+					}
+					else if ((e.stuckT += dt) > 3.0)
+					{
+						e.stuckT = 0;
+						relocate(wv, e, ex, ey);
+						dx = ex - e.x;
+						dy = ey - e.y;
+					}
+				}
+				else
+				{
+					e.stuckT = 0;
+					if (air < 170 && invuln <= 0 && (e.attackCd -= dt) <= 0)
+					{
+						e.attackCd = e.kind.boss ? 1.25 : 1.7;
+						e.animT = play(e, e.kind.attack, true);
+						int dmg = (int) (e.kind.damage * (settings.mode == MODE_CASUAL ? 0.6
+							: settings.mode == MODE_HARDCORE ? 1.5 : settings.mode == MODE_SANDBOX ? 0.3 : 1.0))
+							+ rnd.nextInt(4);
+						damagePlayer(dmg);
+						playSound(SoundEffectID.ZOMBIE_ATTACK);
+					}
+					else if (e.animT <= 0)
+					{
+						e.animT = play(e, e.kind.ready, true);
+					}
+				}
+				if (e.obj != null)
+				{
+					e.obj.setLocation(new LocalPoint((int) (e.x - baseX), (int) (e.y - baseY), wv), wv.getPlane());
+					e.obj.setOrientation((int) Math.round(Math.atan2(-dx, -dy) * 2048 / (2 * Math.PI)) & 2047);
+				}
 			}
 		}
 
@@ -999,33 +1035,40 @@ final class ShooterGame
 			}
 		}
 
-		for (Iterator<Powerup> it = powerups.iterator(); it.hasNext(); )
+		if (remoteClient)
 		{
-			Powerup p = it.next();
-			p.t -= dt;
-			if (p.t <= 0)
+			updateRemotePowerups(wv);
+		}
+		else
+		{
+			for (Iterator<Powerup> it = powerups.iterator(); it.hasNext(); )
 			{
+				Powerup p = it.next();
+				p.t -= dt;
+				if (p.t <= 0)
+				{
+					if (p.obj != null)
+					{
+						p.obj.setActive(false);
+					}
+					it.remove();
+					continue;
+				}
+				if (Math.hypot(p.x - ex, p.y - ey) < 110)
+				{
+					if (p.obj != null)
+					{
+						p.obj.setActive(false);
+					}
+					applyPowerup(wv, p);
+					it.remove();
+					continue;
+				}
 				if (p.obj != null)
 				{
-					p.obj.setActive(false);
+					p.obj.setLocation(new LocalPoint((int) (p.x - baseX), (int) (p.y - baseY), wv), wv.getPlane());
+					p.obj.setZ((int) (p.h - 45 - Math.sin(time * 3 + p.t) * 18));
 				}
-				it.remove();
-				continue;
-			}
-			if (Math.hypot(p.x - ex, p.y - ey) < 110)
-			{
-				if (p.obj != null)
-				{
-					p.obj.setActive(false);
-				}
-				applyPowerup(wv, p);
-				it.remove();
-				continue;
-			}
-			if (p.obj != null)
-			{
-				p.obj.setLocation(new LocalPoint((int) (p.x - baseX), (int) (p.y - baseY), wv), wv.getPlane());
-				p.obj.setZ((int) (p.h - 45 - Math.sin(time * 3 + p.t) * 18));
 			}
 		}
 
@@ -1157,6 +1200,7 @@ final class ShooterGame
 		}
 		Enemy e = new Enemy();
 		e.kind = k;
+		e.netId = nextNetId++;
 		e.x = pos[0];
 		e.y = pos[1];
 		e.height = modelHeight(m);
@@ -1632,6 +1676,22 @@ final class ShooterGame
 		{
 			return;
 		}
+		if (isMultiplayerClient())
+		{
+			if (multiplayer != null)
+			{
+				multiplayer.sendDamage(e.netId, damage, head);
+			}
+			hitMark = 0.18;
+			headMark = head;
+			int hitPts = doublePoints > 0 ? 20 : 10;
+			points += hitPts;
+			score += hitPts;
+			double gr = ground(wv, e.x, e.y);
+			bloodBurst(wv, e.x, e.y, gr - e.height * 0.6, e.height, head ? 24 : 12);
+			playSound(SoundEffectID.ZOMBIE_HIT);
+			return;
+		}
 		boolean boss = e.kind.boss;
 		int dmg = Math.max(1, damage);
 		if (!nukeKill)
@@ -1811,6 +1871,7 @@ final class ShooterGame
 		double r = rnd.nextDouble();
 		int type = r < 0.24 ? 0 : r < 0.44 ? 1 : r < 0.64 ? 2 : r < 0.75 ? 3 : r < 0.88 ? 4 : 5;
 		Powerup p = new Powerup();
+		p.netId = nextNetId++;
 		p.type = type;
 		p.x = x;
 		p.y = y;
@@ -1910,6 +1971,354 @@ final class ShooterGame
 		blasts.add(b);
 		notify("POWERUP: " + t.name);
 		playSound(SoundEffectID.WOTF_RAINBOW_POWERUP_RECIEVE);
+	}
+
+
+	// ---- multiplayer snapshots ----
+
+	FpsStateUpdate snapshotState()
+	{
+		FpsStateUpdate state = new FpsStateUpdate();
+		state.round = round;
+		state.roundActive = roundActive;
+		state.bossRound = bossRound;
+		state.toSpawn = toSpawn;
+		state.spawned = spawned;
+		state.roundBreak = roundBreak;
+		for (Enemy e : enemies)
+		{
+			if (e.obj == null)
+			{
+				continue;
+			}
+			if (e.netId == 0)
+			{
+				e.netId = nextNetId++;
+			}
+			FpsEnemySnap snap = new FpsEnemySnap();
+			snap.id = e.netId;
+			snap.kind = kindId(e.kind);
+			snap.x = e.x;
+			snap.y = e.y;
+			snap.hp = e.hp;
+			snap.maxHp = e.maxHp;
+			snap.height = e.height;
+			snap.radius = e.radius;
+			snap.dying = e.dyingT >= 0;
+			snap.anim = snap.dying ? 3
+				: e.anim == e.kind.attack ? 2
+				: e.anim == e.kind.ready ? 1 : 0;
+			state.enemies.add(snap);
+		}
+		for (Powerup p : powerups)
+		{
+			if (p.netId == 0)
+			{
+				p.netId = nextNetId++;
+			}
+			FpsPowerupSnap snap = new FpsPowerupSnap();
+			snap.id = p.netId;
+			snap.type = p.type;
+			snap.x = p.x;
+			snap.y = p.y;
+			snap.t = p.t;
+			state.powerups.add(snap);
+		}
+		return state;
+	}
+
+	FpsPresenceUpdate snapshotPresence()
+	{
+		FpsPresenceUpdate presence = new FpsPresenceUpdate();
+		presence.playing = started && !dead;
+		presence.round = round;
+		presence.score = score;
+		presence.kills = kills;
+		presence.health = health;
+		presence.maxHealth = maxHealth;
+		return presence;
+	}
+
+	void applyRemoteState(FpsStateUpdate state)
+	{
+		if (!attached)
+		{
+			return;
+		}
+		round = state.round;
+		roundActive = state.roundActive;
+		bossRound = state.bossRound;
+		toSpawn = state.toSpawn;
+		spawned = state.spawned;
+		roundBreak = state.roundBreak;
+
+		double baseX = client.getTopLevelWorldView().getBaseX() * 128.0;
+		double baseY = client.getTopLevelWorldView().getBaseY() * 128.0;
+		Set<Integer> seen = new HashSet<>();
+		for (FpsEnemySnap snap : state.enemies)
+		{
+			seen.add(snap.id);
+			Enemy e = null;
+			for (Enemy candidate : enemies)
+			{
+				if (candidate.netId == snap.id)
+				{
+					e = candidate;
+					break;
+				}
+			}
+			if (e == null)
+			{
+				Kind kind = kindFor(snap.kind);
+				Model model = npcModel(kind.npc, kind.scale);
+				if (model == null)
+				{
+					continue;
+				}
+				e = new Enemy();
+				e.kind = kind;
+				e.netId = snap.id;
+				e.height = snap.height;
+				e.radius = snap.radius;
+				e.seed = rnd.nextInt(1 << 20);
+				e.obj = client.createRuneLiteObject();
+				e.obj.setModel(model);
+				e.obj.setActive(true);
+				e.anim = -1;
+				enemies.add(e);
+			}
+			e.x = snap.x;
+			e.y = snap.y;
+			e.hp = snap.hp;
+			e.maxHp = snap.maxHp;
+			e.height = snap.height;
+			e.radius = snap.radius;
+			e.bloodT = Math.max(0, e.bloodT - 0.016);
+			if (e.obj != null)
+			{
+				e.obj.setLocation(new LocalPoint((int) (e.x - baseX), (int) (e.y - baseY),
+					client.getTopLevelWorldView()), client.getTopLevelWorldView().getPlane());
+				double dx = lastEx - e.x, dy = lastEy - e.y;
+				e.obj.setOrientation((int) Math.round(Math.atan2(-dx, -dy) * 2048 / (2 * Math.PI)) & 2047);
+				e.obj.setActive(true);
+			}
+			if (snap.dying)
+			{
+				if (e.dyingT < 0)
+				{
+					e.dyingT = 999;
+					play(e, e.kind.death, false);
+				}
+			}
+			else
+			{
+				if (e.dyingT >= 0)
+				{
+					e.dyingT = -1;
+					e.anim = -1;
+				}
+				int wanted = snap.anim == 2 ? e.kind.attack : snap.anim == 1 ? e.kind.ready : e.kind.walk;
+				if (e.anim != wanted)
+				{
+					e.animT = play(e, wanted, true);
+				}
+			}
+		}
+		for (Iterator<Enemy> it = enemies.iterator(); it.hasNext(); )
+		{
+			Enemy e = it.next();
+			if (!seen.contains(e.netId))
+			{
+				if (e.obj != null)
+				{
+					e.obj.setActive(false);
+					e.obj = null;
+				}
+				it.remove();
+			}
+		}
+
+		Set<Integer> seenPowerups = new HashSet<>();
+		for (FpsPowerupSnap snap : state.powerups)
+		{
+			seenPowerups.add(snap.id);
+			if (pickedPowerups.contains(snap.id))
+			{
+				continue;
+			}
+			Powerup p = null;
+			for (Powerup candidate : powerups)
+			{
+				if (candidate.netId == snap.id)
+				{
+					p = candidate;
+					break;
+				}
+			}
+			if (p == null)
+			{
+				p = new Powerup();
+				p.netId = snap.id;
+				p.type = snap.type;
+				Model model = powerupModel(snap.type);
+				if (model != null)
+				{
+					p.obj = client.createRuneLiteObject();
+					p.obj.setModel(model);
+					p.obj.setActive(true);
+				}
+				powerups.add(p);
+			}
+			p.type = snap.type;
+			p.x = snap.x;
+			p.y = snap.y;
+			p.t = snap.t;
+			p.h = ground(client.getTopLevelWorldView(), p.x, p.y);
+			if (p.obj != null)
+			{
+				p.obj.setLocation(new LocalPoint((int) (p.x - baseX), (int) (p.y - baseY),
+					client.getTopLevelWorldView()), client.getTopLevelWorldView().getPlane());
+				p.obj.setZ((int) (p.h - 45));
+			}
+		}
+		for (Iterator<Powerup> it = powerups.iterator(); it.hasNext(); )
+		{
+			Powerup p = it.next();
+			if (!seenPowerups.contains(p.netId))
+			{
+				if (p.obj != null)
+				{
+					p.obj.setActive(false);
+				}
+				it.remove();
+			}
+		}
+	}
+
+	void applyRemoteDamage(int enemyId, int damage, boolean head)
+	{
+		Enemy target = null;
+		for (Enemy e : enemies)
+		{
+			if (e.netId == enemyId)
+			{
+				target = e;
+				break;
+			}
+		}
+		WorldView wv = client.getTopLevelWorldView();
+		if (target == null || wv == null)
+		{
+			return;
+		}
+		hitEnemy(wv, target, damage, head);
+	}
+
+	void applyRemotePickup(int powerupId)
+	{
+		WorldView wv = client.getTopLevelWorldView();
+		if (wv == null)
+		{
+			return;
+		}
+		for (Iterator<Powerup> it = powerups.iterator(); it.hasNext(); )
+		{
+			Powerup p = it.next();
+			if (p.netId == powerupId)
+			{
+				if (p.obj != null)
+				{
+					p.obj.setActive(false);
+				}
+				applyPowerup(wv, p);
+				it.remove();
+				return;
+			}
+		}
+	}
+
+	private void updateRemoteEnemies(double dt, WorldView wv, double air)
+	{
+		for (Enemy e : enemies)
+		{
+			if (e.obj != null)
+			{
+				double baseX = wv.getBaseX() * 128.0, baseY = wv.getBaseY() * 128.0;
+				e.obj.setLocation(new LocalPoint((int) (e.x - baseX), (int) (e.y - baseY), wv), wv.getPlane());
+				e.obj.setOrientation((int) Math.round(Math.atan2(-(lastEx - e.x), -(lastEy - e.y))
+					* 2048 / (2 * Math.PI)) & 2047);
+			}
+			if (e.dyingT >= 0)
+			{
+				continue;
+			}
+			double dx = lastEx - e.x, dy = lastEy - e.y;
+			double dist = Math.hypot(dx, dy);
+			e.bloodT = Math.max(0, e.bloodT - dt);
+			if (dist <= REACH && air < 170 && invuln <= 0 && (e.attackCd -= dt) <= 0
+				&& navigation.canSee(wv, e.x, e.y, lastEx, lastEy))
+			{
+				e.attackCd = e.kind.boss ? 1.25 : 1.7;
+				e.animT = play(e, e.kind.attack, true);
+				int dmg = (int) (e.kind.damage * (settings.mode == MODE_CASUAL ? 0.6
+					: settings.mode == MODE_HARDCORE ? 1.5 : settings.mode == MODE_SANDBOX ? 0.3 : 1.0))
+					+ rnd.nextInt(4);
+				damagePlayer(dmg);
+				playSound(SoundEffectID.ZOMBIE_ATTACK);
+			}
+		}
+	}
+
+	private void updateRemotePowerups(WorldView wv)
+	{
+		double baseX = wv.getBaseX() * 128.0, baseY = wv.getBaseY() * 128.0;
+		for (Iterator<Powerup> it = powerups.iterator(); it.hasNext(); )
+		{
+			Powerup p = it.next();
+			if (p.obj != null)
+			{
+				p.obj.setLocation(new LocalPoint((int) (p.x - baseX), (int) (p.y - baseY), wv), wv.getPlane());
+				p.obj.setZ((int) (p.h - 45 - Math.sin(time * 3 + p.t) * 18));
+			}
+			if (Math.hypot(p.x - lastEx, p.y - lastEy) < 110)
+			{
+				pickedPowerups.add(p.netId);
+				if (multiplayer != null)
+				{
+					multiplayer.sendPickup(p.netId);
+				}
+				if (p.obj != null)
+				{
+					p.obj.setActive(false);
+				}
+				applyPowerup(wv, p);
+				it.remove();
+			}
+		}
+	}
+
+	private static Kind kindFor(int id)
+	{
+		switch (id)
+		{
+			case 0: return KINDS[0];
+			case 1: return KINDS[1];
+			case 2: return BOSS_ZOMBIE;
+			default: return BOSS_SKELETON;
+		}
+	}
+
+	private static int kindId(Kind kind)
+	{
+		if (kind == KINDS[0])
+		{
+			return 0;
+		}
+		if (kind == KINDS[1])
+		{
+			return 1;
+		}
+		return kind == BOSS_ZOMBIE ? 2 : 3;
 	}
 
 	// ---- models and helpers ----
@@ -2770,8 +3179,53 @@ final class ShooterGame
 			cx, oy + vh - (int) (8 * u), new Color(220, 220, 220, 170));
 
 		g.setFont(base);
+		drawPartyScoreboard(g, ox, oy, vw, vh, u);
 		ViewModelRenderer.draw(g, ox, oy, vw, vh, gn, aimT, bobT, switchT, reloadT,
 			recoil, flash, rayBlast, pap[gun], rnd);
+	}
+
+	private void drawPartyScoreboard(Graphics2D g, int ox, int oy, int vw, int vh, float u)
+	{
+		if (multiplayer == null || !multiplayer.isActive())
+		{
+			return;
+		}
+		java.util.List<FpsMultiplayer.Status> statuses = multiplayer.statuses();
+		int x = ox + (int) (18 * u);
+		int y = oy + (int) (70 * u);
+		int w = (int) (215 * u);
+		int rowH = (int) (16 * u);
+		int h = (int) (24 * u) + Math.max(1, statuses.size()) * rowH;
+		g.setColor(new Color(5, 5, 8, 180));
+		g.fillRect(x, y, w, h);
+		g.setColor(new Color(120, 30, 30, 200));
+		g.drawRect(x, y, w, h);
+		g.setFont(g.getFont().deriveFont(Font.BOLD, 11f * u));
+		g.setColor(new Color(255, 210, 90));
+		g.drawString("PARTY CO-OP", x + 7, y + (int) (15 * u));
+		g.setFont(g.getFont().deriveFont(Font.PLAIN, 10f * u));
+		int ry = y + (int) (30 * u);
+		if (statuses.isEmpty())
+		{
+			g.setColor(new Color(210, 210, 220));
+			g.drawString(multiplayer.waitingForHost() ? "waiting for host..." : "no party members", x + 7, ry);
+			return;
+		}
+		for (FpsMultiplayer.Status status : statuses)
+		{
+			String name = status.name == null ? "Player" : status.name;
+			if (name.length() > 14)
+			{
+				name = name.substring(0, 13) + ".";
+			}
+			g.setColor(status.host ? new Color(255, 210, 90) : new Color(225, 225, 230));
+			g.drawString(name, x + 7, ry);
+			g.setColor(new Color(185, 190, 200));
+			String score = "R" + status.round + "  " + status.score;
+			int sw = g.getFontMetrics().stringWidth(score);
+			g.drawString(score, x + w - 8 - sw, ry);
+			ry += rowH;
+		}
 	}
 
 	private static void text(Graphics2D g, String s, int x, int y, Color c)

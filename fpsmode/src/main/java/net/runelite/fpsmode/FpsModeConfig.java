@@ -26,4 +26,16 @@ public interface FpsModeConfig extends Config
 	{
 		return true;
 	}
+
+	@ConfigItem(keyName = "autoConfigure", name = "Auto-configure device", description = "Detect Windows or Android at startup and apply sensible mouse/game defaults", position = 3)
+	default boolean autoConfigure()
+	{
+		return true;
+	}
+
+	@ConfigItem(keyName = "partyCoop", name = "Party co-op", description = "Use RuneLite Party for multiplayer. The lowest party member id at game start hosts shared zombies and rounds", position = 4)
+	default boolean partyCoop()
+	{
+		return true;
+	}
 }
