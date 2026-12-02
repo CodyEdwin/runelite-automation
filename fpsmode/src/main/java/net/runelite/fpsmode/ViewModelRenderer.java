@@ -4,8 +4,6 @@ import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Polygon;
-import java.awt.RadialGradientPaint;
-import java.awt.geom.Point2D;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -55,12 +53,11 @@ final class ViewModelRenderer
 
 		boolean rayGun = "Ray Gun".equals(gn.name);
 		double rayGlow = rayGun ? Math.max(0, Math.min(1, rayBlast / RAY_BLAST_TIME)) : 0;
+		// Only Pack-a-Punch tints the gun itself. The Ray Gun's green energy is drawn
+		// as a forward muzzle blast so it reads as coming out of the barrel, not as a
+		// green wash over the viewmodel.
 		Color tint = packed ? new Color(255, 170, 50) : null;
-		if (tint == null && rayGlow > 0)
-		{
-			tint = new Color(130, 255, 120);
-		}
-		double tintAmt = tint == null ? 0 : (packed ? 0.38 : 0.20 * rayGlow);
+		double tintAmt = tint == null ? 0 : 0.38;
 
 		List<double[]> polys = new ArrayList<>();
 		List<Color> colors = new ArrayList<>();
@@ -169,76 +166,133 @@ final class ViewModelRenderer
 			int my = (int) (cy0 + (my1 + baseY) * focal / mz);
 			if (rayGlow > 0)
 			{
-				drawRayBlast(g, mx, my, mz, focal, rayGlow, ox, oy, vw, vh, cx0, cy0, rnd);
+				drawRayBlast(g, mx, my, mz, focal, rayGlow, cx0, cy0, rnd);
 			}
 			else if (flash > 0)
 			{
-				drawMuzzleFlash(g, mx, my, mz, focal, rnd);
+				drawMuzzleFlash(g, mx, my, mz, focal, cx0, cy0, rnd);
 			}
 		}
 	}
 
-	private static void drawMuzzleFlash(Graphics2D g, int mx, int my, double z, double focal, Random rnd)
+	private static void drawMuzzleFlash(Graphics2D g, int mx, int my, double z, double focal,
+		int cx, int cy, Random rnd)
 	{
-		int r = (int) (focal * 3.2 / Math.max(1, z));
-		Polygon star = new Polygon();
-		double rot = rnd.nextDouble();
-		for (int i = 0; i < 16; i++)
+		int r = (int) (focal * 2.7 / Math.max(1, z));
+		// Point the flash at the crosshair, away from the gun body, instead of drawing
+		// a star centred on the muzzle that overlaps the receiver.
+		double dx = cx - mx, dy = cy - my;
+		double dl = Math.hypot(dx, dy);
+		if (dl < 1)
 		{
-			double a = rot + i * Math.PI / 8, rr = (i % 2 == 0 ? r : r * 0.4);
-			star.addPoint(mx + (int) (Math.cos(a) * rr), my + (int) (Math.sin(a) * rr));
+			dx = 0;
+			dy = -1;
+			dl = 1;
 		}
-		g.setColor(new Color(255, 170, 40, 220));
-		g.fillPolygon(star);
-		g.setColor(new Color(255, 250, 200, 240));
+		dx /= dl;
+		dy /= dl;
+		double px = -dy, py = dx;
+		double len = r * (1.8 + rnd.nextDouble() * 0.4);
+		double width = r * (0.55 + rnd.nextDouble() * 0.15);
+		int bx = (int) (mx + dx * len), by = (int) (my + dy * len);
+
+		for (int layer = 0; layer < 3; layer++)
+		{
+			double l = len * (1.0 - layer * 0.22);
+			double w = width * (1.0 - layer * 0.28);
+			int ex = (int) (mx + dx * l), ey = (int) (my + dy * l);
+			Polygon flame = new Polygon();
+			flame.addPoint(mx, my);
+			flame.addPoint((int) (mx + dx * l * 0.45 + px * w), (int) (my + dy * l * 0.45 + py * w));
+			flame.addPoint((int) (ex + px * w), (int) (ey + py * w));
+			flame.addPoint((int) (ex + dx * w * 0.4), (int) (ey + dy * w * 0.4));
+			flame.addPoint((int) (ex - px * w), (int) (ey - py * w));
+			flame.addPoint((int) (mx + dx * l * 0.45 - px * w), (int) (my + dy * l * 0.45 - py * w));
+			Color c = layer == 0 ? new Color(255, 120, 20, 150)
+				: layer == 1 ? new Color(255, 190, 50, 220)
+				: new Color(255, 250, 210, 245);
+			g.setColor(c);
+			g.fillPolygon(flame);
+		}
+
+		// Forward sparks.
+		double base = Math.atan2(dy, dx);
+		g.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+		for (int i = 0; i < 5; i++)
+		{
+			double a = base + (rnd.nextDouble() - 0.5) * 1.0;
+			double rr = r * (1.2 + rnd.nextDouble() * 1.4);
+			g.setColor(new Color(255, 210, 110, 200));
+			g.drawLine(mx, my, (int) (mx + Math.cos(a) * rr), (int) (my + Math.sin(a) * rr));
+		}
+		g.setStroke(new BasicStroke(1));
+		g.setColor(new Color(255, 250, 210, 245));
 		g.fillOval(mx - r / 3, my - r / 3, 2 * r / 3, 2 * r / 3);
 	}
 
 	private static void drawRayBlast(Graphics2D g, int mx, int my, double z, double focal, double glow,
-		int ox, int oy, int vw, int vh, int cx, int cy, Random rnd)
+		int cx, int cy, Random rnd)
 	{
 		double p = 1 - glow;
-		int r = (int) (focal * (5.0 + 7.0 * p) / Math.max(1, z));
+		int r = (int) (focal * (4.5 + 7.0 * p) / Math.max(1, z));
 		int alpha = (int) (255 * glow);
-		int screenAlpha = (int) (75 * glow);
-		if (screenAlpha > 0)
+
+		// The muzzle is at the far end of the barrel. Point the blast toward the crosshair
+		// so the visible flame/cone is always ahead of the barrel instead of around/behind it.
+		double dx = cx - mx, dy = cy - my;
+		double dl = Math.hypot(dx, dy);
+		if (dl < 1)
 		{
-			g.setPaint(new RadialGradientPaint(new Point2D.Float(mx, my), Math.max(vw, vh) * 0.85f,
-				new float[]{0f, 0.22f, 0.58f, 1f},
-				new Color[]{new Color(120, 255, 150, screenAlpha),
-					new Color(80, 230, 110, screenAlpha * 2 / 3),
-					new Color(40, 170, 80, screenAlpha / 3), new Color(0, 0, 0, 0)}));
-			g.fillRect(ox, oy, vw, vh);
+			dx = 0;
+			dy = -1;
+			dl = 1;
 		}
-		g.setColor(new Color(70, 255, 120, Math.max(0, alpha / 5)));
-		g.fillOval(mx - 2 * r, my - 2 * r, 4 * r, 4 * r);
-		g.setStroke(new BasicStroke(2 + 3 * (float) glow, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-		for (int i = 0; i < 3; i++)
+		dx /= dl;
+		dy /= dl;
+		double px = -dy, py = dx;
+
+		// Layered forward cone. Deliberately no halo around/behind the gun; the green
+		// energy should read as firing out of the barrel and away from the player.
+		double len = r * (2.1 + 1.4 * p);
+		double width = r * (0.8 + 0.5 * p);
+		for (int layer = 0; layer < 3; layer++)
 		{
-			int rr = (int) (r * (1.0 + i * 0.55 + p * 0.7));
-			g.setColor(new Color(70 + i * 30, 255, 110 + i * 20, Math.max(0, alpha / (i + 2))));
-			g.drawOval(mx - rr, my - rr, 2 * rr, 2 * rr);
+			double l = len * (1.0 - layer * 0.24);
+			double w = width * (1.0 - layer * 0.30);
+			int bx = (int) (mx + dx * l), by = (int) (my + dy * l);
+			Polygon cone = new Polygon();
+			cone.addPoint(mx, my);
+			cone.addPoint((int) (bx + px * w), (int) (by + py * w));
+			cone.addPoint((int) (bx + dx * w * 0.35), (int) (by + dy * w * 0.35));
+			cone.addPoint((int) (bx - px * w), (int) (by - py * w));
+			Color c = layer == 0 ? new Color(55, 230, 95, Math.max(0, alpha / 3))
+				: layer == 1 ? new Color(120, 255, 135, Math.max(0, alpha / 2))
+				: new Color(235, 255, 210, Math.max(0, alpha));
+			g.setColor(c);
+			g.fillPolygon(cone);
 		}
-		Polygon star = new Polygon();
-		double rot = rnd.nextDouble() * Math.PI;
-		for (int i = 0; i < 28; i++)
+
+		// Forward sparks: only in the half-plane ahead of the muzzle.
+		g.setStroke(new BasicStroke(Math.max(1, (float) (2.0 * glow)), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+		double baseAngle = Math.atan2(dy, dx);
+		for (int i = 0; i < 8; i++)
 		{
-			double a = rot + i * Math.PI / 14;
-			double rr = (i % 2 == 0 ? r * (1.35 + 0.15 * Math.sin(i)) : r * 0.38);
-			star.addPoint(mx + (int) (Math.cos(a) * rr), my + (int) (Math.sin(a) * rr));
+			double a = baseAngle + (rnd.nextDouble() - 0.5) * 1.3;
+			double rr = r * (1.0 + 1.8 * rnd.nextDouble());
+			g.setColor(new Color(100 + i * 12, 255, 110, Math.max(0, alpha / (2 + i % 3))));
+			g.drawLine(mx, my, (int) (mx + Math.cos(a) * rr), (int) (my + Math.sin(a) * rr));
 		}
-		g.setColor(new Color(120, 255, 130, Math.max(0, alpha)));
-		g.fillPolygon(star);
-		g.setColor(new Color(235, 255, 210, Math.max(0, alpha)));
+
+		// Hot core at the barrel mouth.
+		g.setColor(new Color(230, 255, 200, Math.max(0, alpha)));
 		g.fillOval(mx - r / 2, my - r / 2, r, r);
 		g.setColor(new Color(255, 255, 245, Math.max(0, alpha)));
 		g.fillOval(mx - r / 4, my - r / 4, r / 2, r / 2);
-		g.setStroke(new BasicStroke(Math.max(2, (int) (8 * glow)), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-		g.setColor(new Color(80, 255, 120, Math.max(0, alpha / 3)));
-		g.drawLine(mx, my, cx, cy);
-		g.setStroke(new BasicStroke(Math.max(1, (int) (3 * glow)), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-		g.setColor(new Color(235, 255, 220, Math.max(0, alpha)));
-		g.drawLine(mx, my, cx, cy);
+
+		// Short forward centerline, not a full screen-wide beam.
+		g.setStroke(new BasicStroke(Math.max(1, (int) (4 * glow)), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+		g.setColor(new Color(220, 255, 210, Math.max(0, alpha)));
+		g.drawLine(mx, my, (int) (mx + dx * len * 0.7), (int) (my + dy * len * 0.7));
 		g.setStroke(new BasicStroke(1));
 	}
 

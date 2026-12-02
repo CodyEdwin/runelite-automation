@@ -25,7 +25,7 @@ round-based survival loop with shops, perks, power-ups, bosses and a full viewmo
 - First-person camera, wall/obstacle collision, jump/jetpack and a mobile mouse-lock fallback.
 - Real CC0 weapon viewmodels loaded from bundled OBJ/MTL resources.
 - ADS with a smooth centered sight picture; the rear stock is culled while aiming.
-- Automatic Ray Gun with a green plasma muzzle blast, beam, screen glow and impact shockwave.
+- Automatic Ray Gun with a forward green plasma muzzle cone/flash, tracer and impact shockwave.
 - Visible first-person arms/hands (currently toggled off while the grip pose is polished).
 - BO1-style rounds, health curve, spawn pacing, 24 concurrent zombie cap and per-hit points.
 - BO1-style power-ups: one on the map, 4% drop chance, 30 s lifetime, Nuke/Carpenter scoring,
