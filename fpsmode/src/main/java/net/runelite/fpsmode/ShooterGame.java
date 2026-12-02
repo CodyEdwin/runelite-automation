@@ -1373,7 +1373,9 @@ final class ShooterGame
 			}
 			bestT = t;
 			target = e;
-			head = h < top + e.height * 0.15;
+			// The head is also narrower than the body: a shot at shoulder height/width is a body hit.
+			head = h < top + e.height * 0.15
+				&& Math.hypot(px - e.x, py - e.y) < e.radius * 0.5;
 		}
 		double max = 2400;
 		double limit = target == null ? max : Math.min(max, bestT - 6);
