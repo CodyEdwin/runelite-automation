@@ -859,12 +859,14 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		look(dt);
 		move(dt);
 		updateEye(wv);
-		boolean trigger = mouseFire || (androidLock && (lockedButtonsDown() & 1) != 0);
+		int buttons = androidLock ? lockedButtonsDown() : 0;
+		boolean trigger = mouseFire || (buttons & 1) != 0;
+		boolean aim = mouseAim || (buttons & 2) != 0;
 		if (game == null)
 		{
 			return;
 		}
-		if (game.update(dt, wv, wx, wy, eyeHeight, air, yaw, pitch, trigger, mouseAim,
+		if (game.update(dt, wv, wx, wy, eyeHeight, air, yaw, pitch, trigger, aim,
 			fwd || back || left || right))
 		{
 			int r = game.round, sc = game.score, k = game.kills;
