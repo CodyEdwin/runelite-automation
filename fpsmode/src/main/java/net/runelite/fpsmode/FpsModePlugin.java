@@ -1484,9 +1484,10 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		log.info("FPS co-op: start received from host {}", event.getMemberId());
 		clientThread.invokeLater(() ->
 		{
-			if (phase == Phase.MENU && lobbyOpen)
+			if (phase == Phase.MENU)
 			{
 				lobbyOpen = false;
+				message("Party host started FPS co-op.");
 				startNewGame();
 			}
 		});
