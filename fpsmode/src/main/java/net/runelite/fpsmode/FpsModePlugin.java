@@ -1325,7 +1325,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	}
 
 	@Subscribe
-	public void onFpsState(FpsStateUpdate event)
+	public void onFpsStateUpdate(FpsStateUpdate event)
 	{
 		if (multiplayer != null)
 		{
@@ -1334,7 +1334,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	}
 
 	@Subscribe
-	public void onFpsDamage(FpsDamageUpdate event)
+	public void onFpsDamageUpdate(FpsDamageUpdate event)
 	{
 		if (multiplayer != null)
 		{
@@ -1343,7 +1343,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	}
 
 	@Subscribe
-	public void onFpsPickup(FpsPickupUpdate event)
+	public void onFpsPickupUpdate(FpsPickupUpdate event)
 	{
 		if (multiplayer != null)
 		{
@@ -1352,7 +1352,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	}
 
 	@Subscribe
-	public void onFpsPresence(FpsPresenceUpdate event)
+	public void onFpsPresenceUpdate(FpsPresenceUpdate event)
 	{
 		if (multiplayer != null)
 		{
