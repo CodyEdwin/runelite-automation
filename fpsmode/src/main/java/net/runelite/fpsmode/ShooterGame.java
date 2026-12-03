@@ -370,6 +370,7 @@ final class ShooterGame
 		navigation.reset();
 		instaKill = doublePoints = 0;
 		triggerWasDown = false;
+		pickedPowerups.clear();
 		lastEx = ex;
 		lastEy = ey;
 		gun = 0;
