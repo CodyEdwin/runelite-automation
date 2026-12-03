@@ -9,7 +9,6 @@ import java.awt.Robot;
 import java.awt.Toolkit;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
-import java.awt.event.MouseWheelEvent;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Method;
 import java.net.URI;
@@ -22,6 +21,7 @@ import net.runelite.api.CollisionData;
 import net.runelite.api.CollisionDataFlag;
 import net.runelite.api.GameState;
 import net.runelite.api.Perspective;
+import net.runelite.api.Player;
 import net.runelite.api.Renderable;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
@@ -126,6 +126,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	private ShooterGame game;
 	private GameMenu menu;
 	private FpsMultiplayer multiplayer;
+	private LobbyScreen lobby;
+	private boolean lobbyOpen;
 
 	private volatile Phase phase = Phase.OFF;
 	private Phase menuReturn = Phase.OFF;
@@ -176,8 +178,13 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		public boolean addEntity(Renderable renderable, boolean ui)
 		{
 			// Hide the game's own UI pass (health bars and hitsplats are drawn from the normal
-			// camera) and the local player. Everything else renders from the FPS eye normally.
-			return !active || (!ui && renderable != client.getLocalPlayer());
+			// camera) and every real player. Co-op party members are shown as synced avatars at
+			// their actual FPS positions instead, so the real (parked) player models never appear.
+			if (!active)
+			{
+				return true;
+			}
+			return !ui && !(renderable instanceof Player);
 		}
 	};
 
@@ -394,10 +401,54 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		game = new ShooterGame(client);
 		menu = new GameMenu(client, game);
 		multiplayer = new FpsMultiplayer(client, clientThread, partyService, config);
+		lobby = new LobbyScreen(client, partyService, multiplayer, new LobbyScreen.Actions()
+		{
+			@Override
+			public void createParty()
+			{
+				if (partyService.isInParty())
+				{
+					return;
+				}
+				clientThread.invokeLater(() ->
+				{
+					String passphrase = partyService.generatePassphrase();
+					partyService.changeParty(passphrase);
+					message("Party created: " + passphrase + ". Share this code and have friends join from the Party panel.");
+				});
+			}
+
+			@Override
+			public void leaveParty()
+			{
+				clientThread.invokeLater(() -> partyService.changeParty(null));
+			}
+
+			@Override
+			public void ready(boolean ready)
+			{
+				multiplayer.sendLobbyReady(ready);
+			}
+
+			@Override
+			public void start()
+			{
+				startCoop();
+			}
+
+			@Override
+			public void close()
+			{
+				lobbyOpen = false;
+			}
+		});
 		wsClient.registerMessage(FpsStateUpdate.class);
 		wsClient.registerMessage(FpsDamageUpdate.class);
 		wsClient.registerMessage(FpsPickupUpdate.class);
 		wsClient.registerMessage(FpsPresenceUpdate.class);
+		wsClient.registerMessage(FpsLobbyReadyUpdate.class);
+		wsClient.registerMessage(FpsLobbyStartUpdate.class);
+		wsClient.registerMessage(FpsPlayerStateUpdate.class);
 		autoConfigure();
 		keyManager.registerKeyListener(this);
 		mouseManager.registerMouseListener(mouse);
@@ -419,6 +470,9 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		wsClient.unregisterMessage(FpsDamageUpdate.class);
 		wsClient.unregisterMessage(FpsPickupUpdate.class);
 		wsClient.unregisterMessage(FpsPresenceUpdate.class);
+		wsClient.unregisterMessage(FpsLobbyReadyUpdate.class);
+		wsClient.unregisterMessage(FpsLobbyStartUpdate.class);
+		wsClient.unregisterMessage(FpsPlayerStateUpdate.class);
 		if (multiplayer != null)
 		{
 			multiplayer.detach();
@@ -447,6 +501,11 @@ public class FpsModePlugin extends Plugin implements KeyListener
 
 	private void updateHover(MouseEvent e)
 	{
+		if (lobbyOpen && lobby != null)
+		{
+			lobby.mouseX = e.getX();
+			lobby.mouseY = e.getY();
+		}
 		if (menu != null)
 		{
 			menu.mouseX = e.getX();
@@ -511,6 +570,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		}
 		menuReturn = returnPhase;
 		phase = Phase.MENU;
+		lobbyOpen = false;
 		active = false;
 		clearKeys();
 		menu.state(game.hasSavedGame(), game.isDead(), game.isStarted());
@@ -520,6 +580,11 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	{
 		if (phase != Phase.MENU)
 		{
+			return;
+		}
+		if (lobbyOpen)
+		{
+			lobbyOpen = false;
 			return;
 		}
 		phase = menuReturn;
@@ -534,6 +599,11 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	{
 		if (phase != Phase.MENU || menu == null)
 		{
+			return;
+		}
+		if (lobbyOpen && lobby != null)
+		{
+			lobby.click(mx, my);
 			return;
 		}
 		int vw = client.getViewportWidth(), vh = client.getViewportHeight();
@@ -553,9 +623,29 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			case GameMenu.ACT_CLOSE:
 				closeMenu();
 				break;
+			case GameMenu.ACT_LOBBY:
+				lobbyOpen = true;
+				break;
 			default:
 				break;
 		}
+	}
+
+	private void startCoop()
+	{
+		if (!partyService.isInParty())
+		{
+			message("Create or join a RuneLite party first.");
+			return;
+		}
+		if (!multiplayer.isLobbyHost())
+		{
+			message("Only the host can start the co-op game.");
+			return;
+		}
+		multiplayer.sendLobbyStart();
+		lobbyOpen = false;
+		startNewGame();
 	}
 
 	private void startOrResume()
@@ -925,7 +1015,8 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		}
 		if (multiplayer != null)
 		{
-			multiplayer.tick();
+			int rotation = (int) Math.round((Math.PI - yaw) * UNITS) & 2047;
+			multiplayer.tick(wx, wy, rotation, fwd || back || left || right);
 		}
 		String pending = game.takeMessage();
 		if (pending != null)
@@ -1255,6 +1346,11 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			int ox = client.getViewportXOffset(), oy = client.getViewportYOffset();
 			if (phase == Phase.MENU && menu != null)
 			{
+				if (lobbyOpen && lobby != null)
+				{
+					lobby.render(g, ox, oy, vw, vh);
+					return null;
+				}
 				menu.state(game.hasSavedGame(), game.isDead(), game.isStarted());
 				menu.render(g, ox, oy, vw, vh);
 				return null;
@@ -1360,6 +1456,42 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		}
 	}
 
+	@Subscribe
+	public void onFpsPlayerStateUpdate(FpsPlayerStateUpdate event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.onPlayerState(event);
+		}
+	}
+
+	@Subscribe
+	public void onFpsLobbyReadyUpdate(FpsLobbyReadyUpdate event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.onLobbyReady(event);
+		}
+	}
+
+	@Subscribe
+	public void onFpsLobbyStartUpdate(FpsLobbyStartUpdate event)
+	{
+		if (multiplayer == null || event.getMemberId() != multiplayer.lobbyHostId())
+		{
+			return;
+		}
+		log.info("FPS co-op: start received from host {}", event.getMemberId());
+		clientThread.invokeLater(() ->
+		{
+			if (phase == Phase.MENU && lobbyOpen)
+			{
+				lobbyOpen = false;
+				startNewGame();
+			}
+		});
+	}
+
 	private void message(String text)
 	{
 		client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", text, null);
@@ -1393,6 +1525,11 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		if (phase == Phase.MENU)
 		{
 			e.consume();
+			if (lobbyOpen && lobby != null)
+			{
+				lobby.key(code);
+				return;
+			}
 			clientThread.invokeLater(() -> handleMenuKey(code));
 			return;
 		}

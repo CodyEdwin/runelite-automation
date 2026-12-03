@@ -33,7 +33,6 @@ import net.runelite.api.ModelData;
 import net.runelite.api.NPC;
 import net.runelite.api.NPCComposition;
 import net.runelite.api.Perspective;
-import net.runelite.api.Player;
 import net.runelite.api.Renderable;
 import net.runelite.api.RuneLiteObject;
 import net.runelite.api.Scene;
@@ -138,6 +137,10 @@ final class ShooterGame
 		AnimationID.SKELETON_UPDATE_ATTACK_WEAPON, AnimationID.SKELETON_UPDATE_DEATH,
 		950, 205, 18, 600, 280, 116, true);
 
+	// Generic human NPCs used as co-op player avatars. The real player models stay hidden in
+	// FPS mode; these bodies are placed at each party member's live FPS position instead.
+	private static final int[] AVATAR_NPCS = {NpcID.MAN, NpcID.MAN2, NpcID.WOMAN, NpcID.WOMAN2};
+
 	private static final class Enemy
 	{
 		Kind kind;
@@ -146,6 +149,16 @@ final class ShooterGame
 		int hp, maxHp, height, radius, netId;
 		double attackCd = 0.8, animT, dyingT = -1, bloodT, stuckT;
 		int anim = -1, seed;
+	}
+
+	private static final class Avatar
+	{
+		long memberId;
+		String name;
+		RuneLiteObject obj;
+		double x, y, h;
+		int height, rotation, anim = -1;
+		boolean moving;
 	}
 
 	private static final class Station
@@ -240,6 +253,7 @@ final class ShooterGame
 	private final Random rnd = new Random();
 	private final Settings settings = new Settings();
 	private final List<Enemy> enemies = new ArrayList<>();
+	private final Map<Long, Avatar> avatars = new HashMap<>();
 	private final List<Station> stations = new ArrayList<>();
 	private final List<Powerup> powerups = new ArrayList<>();
 	private final List<Particle> particles = new ArrayList<>();
@@ -385,7 +399,9 @@ final class ShooterGame
 		blasts.clear();
 		stations.clear();
 		createStations(wv, ex, ey);
-		notify("Survive the rounds. Backtick pauses and saves the game.");
+		notify(settings.mode == MODE_SANDBOX
+			? "Sandbox: god mode is active, all guns unlocked. Backtick pauses."
+			: "Survive the rounds. Backtick pauses and saves the game.");
 	}
 
 	void stop()
@@ -434,6 +450,7 @@ final class ShooterGame
 				p.obj = null;
 			}
 		}
+		clearAvatars();
 		attached = false;
 	}
 
@@ -487,6 +504,7 @@ final class ShooterGame
 			p.obj.setActive(true);
 		}
 		attached = true;
+		updateRemotePlayers(wv);
 	}
 
 	/** Shift the whole saved game after the real player has moved while paused. */
@@ -780,6 +798,10 @@ final class ShooterGame
 		lastEx = ex;
 		lastEy = ey;
 		time += dt;
+		if (settings.mode == MODE_SANDBOX)
+		{
+			health = maxHealth;
+		}
 		navigation.ensure(wv, ex, ey, time);
 		aiming = aim;
 		aimT += ((aiming ? 1 : 0) - aimT) * Math.min(1, dt * 15);
@@ -909,6 +931,7 @@ final class ShooterGame
 		}
 
 		double baseX = wv.getBaseX() * 128.0, baseY = wv.getBaseY() * 128.0;
+		updateRemotePlayers(wv);
 		if (remoteClient)
 		{
 			updateRemoteEnemies(dt, wv, air);
@@ -1172,6 +1195,11 @@ final class ShooterGame
 
 	private void damagePlayer(int dmg)
 	{
+		if (settings.mode == MODE_SANDBOX)
+		{
+			health = maxHealth;
+			return;
+		}
 		if (invuln > 0)
 		{
 			return;
@@ -2237,6 +2265,129 @@ final class ShooterGame
 		}
 	}
 
+	/**
+	 * Turn the latest party player-state snapshots into visible bodies at their FPS positions.
+	 * Real players are hidden by the plugin, so these are the only player characters seen in co-op.
+	 */
+	private void updateRemotePlayers(WorldView wv)
+	{
+		if (multiplayer == null)
+		{
+			clearAvatars();
+			return;
+		}
+		Set<Long> seen = new HashSet<>();
+		double baseX = wv.getBaseX() * 128.0, baseY = wv.getBaseY() * 128.0;
+		int maxX = wv.getSizeX() * 128 - 1, maxY = wv.getSizeY() * 128 - 1;
+		for (FpsPlayerStateUpdate state : multiplayer.playerStates())
+		{
+			if (state == null)
+			{
+				continue;
+			}
+			long id = state.getMemberId();
+			seen.add(id);
+			Avatar a = avatars.get(id);
+			if (a == null)
+			{
+				Model m = avatarModel(id);
+				if (m == null)
+				{
+					continue;
+				}
+				a = new Avatar();
+				a.memberId = id;
+				a.height = modelHeight(m);
+				a.obj = client.createRuneLiteObject();
+				a.obj.setModel(m);
+				a.obj.setActive(true);
+				avatars.put(id, a);
+			}
+			a.name = state.name;
+			a.x = state.x;
+			a.y = state.y;
+			a.rotation = state.rotation;
+			a.moving = state.moving;
+			a.h = ground(wv, a.x, a.y);
+			if (a.obj != null)
+			{
+				int lx = Math.max(0, Math.min(maxX, (int) (a.x - baseX)));
+				int ly = Math.max(0, Math.min(maxY, (int) (a.y - baseY)));
+				a.obj.setLocation(new LocalPoint(lx, ly, wv), wv.getPlane());
+				a.obj.setOrientation(a.rotation & 2047);
+				int anim = a.moving ? AnimationID.HUMAN_WALK_F : AnimationID.HUMAN_READY;
+				if (a.anim != anim)
+				{
+					a.anim = anim;
+					Animation animation = client.loadAnimation(anim);
+					if (animation != null)
+					{
+						a.obj.setAnimation(animation);
+						a.obj.setShouldLoop(true);
+					}
+				}
+			}
+		}
+		for (Iterator<Avatar> it = avatars.values().iterator(); it.hasNext(); )
+		{
+			Avatar a = it.next();
+			if (!seen.contains(a.memberId))
+			{
+				if (a.obj != null)
+				{
+					a.obj.setActive(false);
+				}
+				it.remove();
+			}
+		}
+	}
+
+	private void clearAvatars()
+	{
+		for (Avatar a : avatars.values())
+		{
+			if (a.obj != null)
+			{
+				a.obj.setActive(false);
+			}
+		}
+		avatars.clear();
+	}
+
+	private Model avatarModel(long memberId)
+	{
+		int npc = AVATAR_NPCS[(int) Math.floorMod(memberId, AVATAR_NPCS.length)];
+		return npcModel(npc, 128);
+	}
+
+	private void drawRemotePlayers(Graphics2D g, WorldView wv)
+	{
+		Font base = g.getFont();
+		g.setFont(base.deriveFont(Font.BOLD, 12f));
+		for (Avatar a : avatars.values())
+		{
+			if (a.obj == null || Math.hypot(a.x - lastEx, a.y - lastEy) > 55 * 128)
+			{
+				continue;
+			}
+			int[] p = toScreen(a.x, a.y, a.h - a.height - 26);
+			if (p == null)
+			{
+				continue;
+			}
+			String name = a.name == null || a.name.isEmpty() ? "Player" : a.name;
+			int tw = g.getFontMetrics().stringWidth(name);
+			g.setColor(new Color(0, 0, 0, 160));
+			g.fillRect(p[0] - tw / 2 - 5, p[1] - 13, tw + 10, 17);
+			g.setColor(new Color(90, 180, 255, 180));
+			g.drawRect(p[0] - tw / 2 - 5, p[1] - 13, tw + 10, 17);
+			centeredText(g, name, p[0], p[1], new Color(170, 225, 255));
+			g.setColor(new Color(100, 230, 120));
+			g.fillOval(p[0] - tw / 2 - 12, p[1] - 9, 5, 5);
+		}
+		g.setFont(base);
+	}
+
 	private void updateRemoteEnemies(double dt, WorldView wv, double air)
 	{
 		for (Enemy e : enemies)
@@ -2491,14 +2642,8 @@ final class ShooterGame
 			{
 				actorBar(g, n);
 			}
-			for (Player pl : wv.players())
-			{
-				if (pl != client.getLocalPlayer())
-				{
-					actorBar(g, pl);
-				}
-			}
 			drawEnemies(g, wv);
+			drawRemotePlayers(g, wv);
 			drawStations(g, wv);
 			drawPowerups(g, wv);
 			drawHoles(g, wv);

@@ -54,15 +54,21 @@ round-based survival loop with shops, perks, power-ups, bosses and a full viewmo
 
 Multiplayer uses RuneLite's built-in Party service, so there is no extra server to host.
 
-- Everyone joins the same RuneLite party before starting FPS Mode.
+- Open **PARTY LOBBY** from the main menu. The lobby shows connected status, the party code,
+  host, members and ready states, and has create/leave/ready/start buttons.
+- Everyone joins the same RuneLite party before starting FPS Mode. The host creates the party in
+  the lobby and friends join with that code from the normal RuneLite Party panel.
 - The lowest party member id at game start becomes the host.
 - The host simulates rounds, zombies, power-ups and damage; clients send hits and pickups and
   render the host's snapshots.
+- The host presses **START CO-OP** once; every player sitting in the lobby starts together.
 - Party members should be on the same world and near each other; the host's zombie coordinates
   are real world coordinates.
 - Shops, weapons, points and health remain local per player. Power-ups and shared zombie/round
   state come from the host.
-- Start the game on every device. A client waits for the host's first snapshot.
+- Each online party member gets a visible human avatar at their live FPS position with a name tag.
+  The parked real RuneScape player models are hidden while FPS mode is active.
+- In Sandbox mode, damage is ignored and health/ammo are kept full so multiplayer testing cannot die.
 - Host migration mid-game is not implemented yet; if the host leaves, restart the session.
 
 The `Party co-op` config item turns this off for solo play.

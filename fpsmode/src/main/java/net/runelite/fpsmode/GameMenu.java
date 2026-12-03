@@ -16,7 +16,7 @@ import net.runelite.api.Client;
  */
 final class GameMenu
 {
-	static final int ACT_NONE = 0, ACT_START = 1, ACT_NEW = 2, ACT_QUIT = 3, ACT_CLOSE = 4;
+	static final int ACT_NONE = 0, ACT_START = 1, ACT_NEW = 2, ACT_QUIT = 3, ACT_CLOSE = 4, ACT_LOBBY = 5;
 
 	private static final int A_MODE = 100, A_BOSS = 110, A_POINTS = 111, A_MAX = 112, A_BLOOD = 113, A_HOLES = 114;
 	private static final String[] MODES = {"CASUAL", "NORMAL", "HARDCORE", "SANDBOX"};
@@ -185,9 +185,11 @@ final class GameMenu
 		// Bottom controls.
 		Button start = find(ACT_START);
 		Button newGame = find(ACT_NEW);
+		Button lobby = find(ACT_LOBBY);
 		Button quit = find(ACT_QUIT);
 		drawAction(g, start, base, u, GREEN, mouseX, mouseY);
 		drawAction(g, newGame, base, u, new Color(210, 120, 60), mouseX, mouseY);
+		drawAction(g, lobby, base, u, new Color(90, 170, 230), mouseX, mouseY);
 		drawAction(g, quit, base, u, GREY, mouseX, mouseY);
 
 		g.setFont(base.deriveFont(Font.PLAIN, 10f * u));
@@ -231,11 +233,13 @@ final class GameMenu
 		int fullW = colW * 2 + colGap;
 		int startY = py + ph - (int) (100 * u);
 		int smallY = py + ph - (int) (56 * u);
-		int bw = (fullW - (int) (12 * u)) / 2;
+		int gap = (int) (10 * u);
+		int bw = (fullW - 2 * gap) / 3;
 		add(lx, startY, fullW, (int) (36 * u), ACT_START,
 			canResume ? "RESUME GAME" : "START GAME", GREEN);
 		add(lx, smallY, bw, (int) (30 * u), ACT_NEW, "NEW GAME", new Color(210, 120, 60));
-		add(lx + bw + (int) (12 * u), smallY, bw, (int) (30 * u), ACT_QUIT,
+		add(lx + bw + gap, smallY, bw, (int) (30 * u), ACT_LOBBY, "PARTY LOBBY", new Color(90, 170, 230));
+		add(lx + 2 * (bw + gap), smallY, bw, (int) (30 * u), ACT_QUIT,
 			hasGame ? "END GAME" : "CLOSE", GREY);
 	}
 

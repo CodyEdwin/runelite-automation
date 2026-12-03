@@ -10,6 +10,8 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.party.PartyMember;
 import net.runelite.client.party.PartyService;
 import net.runelite.client.party.messages.PartyMessage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * RuneLite Party co-op transport.
@@ -21,9 +23,13 @@ import net.runelite.client.party.messages.PartyMessage;
  */
 final class FpsMultiplayer
 {
+	private static final Logger log = LoggerFactory.getLogger(FpsMultiplayer.class);
+
 	static final long STATE_MS = 200;
 	static final long PRESENCE_MS = 1000;
 	static final long PRESENCE_TIMEOUT_MS = 5000;
+	static final long PLAYER_STATE_MS = 100;
+	static final long PLAYER_TIMEOUT_MS = 3000;
 
 	static final class Status
 	{
@@ -38,13 +44,20 @@ final class FpsMultiplayer
 	private final FpsModeConfig config;
 	private final Map<Long, FpsPresenceUpdate> presence = new ConcurrentHashMap<>();
 	private final Map<Long, Long> presenceSeen = new ConcurrentHashMap<>();
+	private final Map<Long, Boolean> lobbyReady = new ConcurrentHashMap<>();
+	private final Map<Long, FpsPlayerStateUpdate> playerStates = new ConcurrentHashMap<>();
+	private final Map<Long, Long> playerSeen = new ConcurrentHashMap<>();
 
 	private ShooterGame game;
 	private volatile boolean active;
 	private volatile boolean host;
 	private volatile long hostId = -1;
-	private long lastStateSent, lastPresenceSent;
+	private long lastStateSent, lastPresenceSent, lastPlayerStateSent;
 	private volatile long lastStateReceived;
+	private double localX, localY;
+	private int localRotation;
+	private boolean localMoving;
+	private boolean loggedState;
 
 	FpsMultiplayer(Client client, ClientThread clientThread, PartyService party, FpsModeConfig config)
 	{
@@ -59,6 +72,9 @@ final class FpsMultiplayer
 		this.game = game;
 		refreshRole();
 		active = party.isInParty() && config.partyCoop();
+		loggedState = false;
+		log.info("FPS co-op attached: party={}, host={}, hostId={}, active={}",
+			party.isInParty(), host, hostId, active);
 		if (active)
 		{
 			sendPresence();
@@ -73,6 +89,8 @@ final class FpsMultiplayer
 		}
 		game = null;
 		active = false;
+		playerStates.clear();
+		playerSeen.clear();
 	}
 
 	void partyChanged()
@@ -82,17 +100,25 @@ final class FpsMultiplayer
 			active = false;
 			host = false;
 			hostId = -1;
+			playerStates.clear();
+			playerSeen.clear();
 			return;
 		}
 		// The host role is fixed for a session. Party churn only affects presence.
 		active = party.isInParty();
-		if (active && hostId < 0)
+		if (!active)
+		{
+			playerStates.clear();
+			playerSeen.clear();
+			return;
+		}
+		if (hostId < 0)
 		{
 			refreshRole();
 		}
 	}
 
-	void tick()
+	void tick(double x, double y, int rotation, boolean moving)
 	{
 		if (game == null || !config.partyCoop() || !party.isInParty())
 		{
@@ -100,6 +126,10 @@ final class FpsMultiplayer
 			return;
 		}
 		active = true;
+		localX = x;
+		localY = y;
+		localRotation = rotation;
+		localMoving = moving;
 		long now = System.currentTimeMillis();
 		if (host)
 		{
@@ -113,6 +143,11 @@ final class FpsMultiplayer
 		{
 			lastPresenceSent = now;
 			sendPresence();
+		}
+		if (now - lastPlayerStateSent >= PLAYER_STATE_MS)
+		{
+			lastPlayerStateSent = now;
+			sendPlayerState();
 		}
 	}
 
@@ -162,6 +197,11 @@ final class FpsMultiplayer
 			return;
 		}
 		lastStateReceived = System.currentTimeMillis();
+		if (!loggedState)
+		{
+			loggedState = true;
+			log.info("FPS co-op: receiving host state from member {}", hostId);
+		}
 		clientThread.invoke(() ->
 		{
 			if (game != null)
@@ -207,6 +247,37 @@ final class FpsMultiplayer
 		presenceSeen.put(update.getMemberId(), System.currentTimeMillis());
 	}
 
+	void onPlayerState(FpsPlayerStateUpdate update)
+	{
+		if (!party.isInParty() || update.getMemberId() == localMemberId())
+		{
+			return;
+		}
+		if (playerStates.put(update.getMemberId(), update) == null)
+		{
+			log.info("FPS co-op: avatar state from member {} ({})", update.getMemberId(), update.name);
+		}
+		playerSeen.put(update.getMemberId(), System.currentTimeMillis());
+	}
+
+	List<FpsPlayerStateUpdate> playerStates()
+	{
+		long now = System.currentTimeMillis();
+		List<FpsPlayerStateUpdate> states = new ArrayList<>();
+		for (Map.Entry<Long, FpsPlayerStateUpdate> entry : playerStates.entrySet())
+		{
+			Long seen = playerSeen.get(entry.getKey());
+			if (seen == null || now - seen > PLAYER_TIMEOUT_MS)
+			{
+				playerStates.remove(entry.getKey(), entry.getValue());
+				playerSeen.remove(entry.getKey());
+				continue;
+			}
+			states.add(entry.getValue());
+		}
+		return states;
+	}
+
 	List<Status> statuses()
 	{
 		long now = System.currentTimeMillis();
@@ -237,6 +308,77 @@ final class FpsMultiplayer
 	boolean waitingForHost()
 	{
 		return isClient() && System.currentTimeMillis() - lastStateReceived > 4000;
+	}
+
+	boolean lobbyConnected()
+	{
+		return party.isInParty();
+	}
+
+	String partyCode()
+	{
+		return party.getPartyPassphrase();
+	}
+
+	long lobbyHostId()
+	{
+		PartyMember local = party.getLocalMember();
+		if (local == null)
+		{
+			return -1;
+		}
+		long lowest = local.getMemberId();
+		for (PartyMember member : party.getMembers())
+		{
+			lowest = Math.min(lowest, member.getMemberId());
+		}
+		return lowest;
+	}
+
+	boolean isLobbyHost()
+	{
+		PartyMember local = party.getLocalMember();
+		return local != null && local.getMemberId() == lobbyHostId();
+	}
+
+	long localMemberId()
+	{
+		PartyMember local = party.getLocalMember();
+		return local == null ? -1 : local.getMemberId();
+	}
+
+	List<PartyMember> lobbyMembers()
+	{
+		return new ArrayList<>(party.getMembers());
+	}
+
+	boolean isLobbyReady(long memberId)
+	{
+		return Boolean.TRUE.equals(lobbyReady.get(memberId));
+	}
+
+	boolean isLocalLobbyReady()
+	{
+		return isLobbyReady(localMemberId());
+	}
+
+	void sendLobbyReady(boolean ready)
+	{
+		lobbyReady.put(localMemberId(), ready);
+		FpsLobbyReadyUpdate update = new FpsLobbyReadyUpdate();
+		update.ready = ready;
+		safeSend(update);
+	}
+
+	void onLobbyReady(FpsLobbyReadyUpdate update)
+	{
+		lobbyReady.put(update.getMemberId(), update.ready);
+	}
+
+	void sendLobbyStart()
+	{
+		log.info("FPS co-op: host starting party game");
+		safeSend(new FpsLobbyStartUpdate());
 	}
 
 	private void refreshRole()
@@ -278,6 +420,21 @@ final class FpsMultiplayer
 			update.sentAt = System.currentTimeMillis();
 			safeSend(update);
 		}
+	}
+
+	private void sendPlayerState()
+	{
+		if (game == null || !game.isStarted())
+		{
+			return;
+		}
+		FpsPlayerStateUpdate update = new FpsPlayerStateUpdate();
+		update.name = client.getLocalPlayer() == null ? "Player" : client.getLocalPlayer().getName();
+		update.x = localX;
+		update.y = localY;
+		update.rotation = localRotation;
+		update.moving = localMoving;
+		safeSend(update);
 	}
 
 	private void sendPresence()
