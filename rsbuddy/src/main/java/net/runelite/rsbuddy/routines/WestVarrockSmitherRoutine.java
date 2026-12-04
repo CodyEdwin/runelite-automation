@@ -29,6 +29,7 @@ import java.awt.event.KeyEvent;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ThreadLocalRandom;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.Player;
@@ -49,6 +50,9 @@ import net.runelite.rsbuddy.routine.TaskRoutine;
  * Smiths bars into the selected item at the anvil across from the Varrock west
  * bank. Withdraws the bars, walks to the anvil, chooses the item and quantity,
  * waits for the batch, then banks the products and repeats.
+ * <p>
+ * Every action waits a random 300-1500 ms, so clicks and key presses are never
+ * sent back to back.
  */
 public final class WestVarrockSmitherRoutine extends TaskRoutine
 {
@@ -65,6 +69,8 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 	private static final int MENU_ATTEMPTS = 4;
 	private static final int RESTART_LIMIT = 6;
 	private static final int LEVEL_UP_CLICK_ATTEMPTS = 3;
+	private static final long ACTION_DELAY_MIN_MS = 300L;
+	private static final long ACTION_DELAY_MAX_MS = 1500L;
 
 	/** Metal choices. Names match the plugin's WestVarrockSmithMetal. */
 	enum Metal
@@ -182,6 +188,7 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 	private boolean anvilClicked;
 	private boolean quantityClicked;
 	private int lastInputCount = -1;
+	private long nextActionAt;
 
 	public WestVarrockSmitherRoutine()
 	{
@@ -251,6 +258,7 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 		anvilClicked = false;
 		quantityClicked = false;
 		lastInputCount = -1;
+		nextActionAt = System.nanoTime() + randomActionDelayNanos();
 		setPhase(Phase.BANK, "started: " + metal.name() + " " + item.name());
 		setStatus("Ready: " + metal.name() + " " + item.name());
 		actions.allowWithBankOpen("anvil");
@@ -310,20 +318,27 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 			// bank open. Click it first; only close the bank if it is covered.
 			TileObject anvil = findAnvil();
 			if (anvil != null && context.getInput().objectCenter(anvil) != null
-				&& bankAnvilAttempts++ < 8)
+				&& bankAnvilAttempts < 8)
 			{
+				if (!actionReady())
+				{
+					setStatus("Clicking the anvil with the bank open");
+					return;
+				}
+
+				++bankAnvilAttempts;
 				if (actions.clickObject(anvil, "anvil", new String[]{"smith"}, "anvil"))
 				{
 					bankAnvilAttempts = 0;
 					anvilClicked = true;
 					setPhase(Phase.WAIT_MENU, "clicked the anvil with the bank open");
 					menuWaitTicks = 0;
-					cooldown(1);
 				}
 				else
 				{
 					setStatus("Clicking the anvil with the bank open");
 				}
+				actionDone();
 				return;
 			}
 
@@ -334,7 +349,11 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 
 		if (!actions.bankOpen())
 		{
-			actions.openNearestBank(BANK_SEARCH_DISTANCE, true);
+			if (actionReady())
+			{
+				actions.openNearestBank(BANK_SEARCH_DISTANCE, true);
+				actionDone();
+			}
 			return;
 		}
 
@@ -367,10 +386,16 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 
 			Widget deposit = context.getTargets().findWidget(InterfaceID.Bankmain.DEPOSITINV).orElse(null);
 			GameInput input = context.getInput();
-			if (deposit != null && !input.isBusy() && input.click(deposit))
+			if (deposit != null && !input.isBusy())
 			{
-				++depositAttempts;
-				cooldown(1);
+				if (actionReady())
+				{
+					if (input.click(deposit))
+					{
+						++depositAttempts;
+					}
+					actionDone();
+				}
 			}
 			setStatus("Depositing");
 			return;
@@ -433,6 +458,12 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 			// the inventory in one click. For large keel parts this also
 			// removes a whole inventory of small keel parts.
 			GameInput input = context.getInput();
+			if (!actionReady())
+			{
+				setStatus("Withdrawing " + ingredientName());
+				return;
+			}
+
 			if (input.clickBankItem(ingredientId))
 			{
 				withdrawFailures = 0;
@@ -444,8 +475,8 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 				return;
 			}
 
+			actionDone();
 			setStatus("Withdrawing " + ingredientName());
-			cooldown(1);
 			return;
 		}
 
@@ -479,31 +510,43 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 			return;
 		}
 
+		if (!actionReady())
+		{
+			setStatus("Walking to the anvil");
+			return;
+		}
+
 		if (actions.goAndClick(this::findAnvil, ANVIL_TILE, "anvil",
 			new String[]{"smith"}, "anvil", ANVIL_REACH))
 		{
 			anvilClicked = true;
 			setPhase(Phase.WAIT_MENU, "clicked the anvil");
 			menuWaitTicks = 0;
-			cooldown(1);
 		}
 		else
 		{
 			setStatus("Walking to the anvil");
 		}
+		actionDone();
 	}
 
 	private void closeBankForAnvil(RoutineContext context)
 	{
+		if (!actionReady())
+		{
+			setStatus("Closing the bank to reach the anvil");
+			return;
+		}
+
 		if (++leaveAttempts > 4)
 		{
 			context.getInput().closeInterface(InterfaceID.Bankmain.UNIVERSE);
-			cooldown(2);
 		}
 		else if (actions.pressKey(KeyEvent.VK_ESCAPE))
 		{
-			cooldown(2);
+			// Key sent; the random action gap below spaces the next attempt.
 		}
+		actionDone();
 		setStatus("Closing the bank to reach the anvil");
 	}
 
@@ -554,10 +597,13 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 				}
 				GameInput input = context.getInput();
 				int key = itemKey();
-				if (!input.isBusy() && input.pressKey(key))
+				if (!input.isBusy() && actionReady())
 				{
-					optionPressed = true;
-					cooldown(1);
+					if (input.pressKey(key))
+					{
+						optionPressed = true;
+					}
+					actionDone();
 				}
 				setStatus("Pressing " + itemKeyLabel() + " for " + productName(context));
 				return;
@@ -577,10 +623,13 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 		{
 			GameInput input = context.getInput();
 			int key = itemKey();
-			if (!input.isBusy() && input.pressKey(key))
+			if (!input.isBusy() && actionReady())
 			{
-				optionPressed = true;
-				cooldown(1);
+				if (input.pressKey(key))
+				{
+					optionPressed = true;
+				}
+				actionDone();
 			}
 			setStatus("Pressing " + itemKeyLabel() + " for " + productName(context));
 			return;
@@ -600,21 +649,25 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 				return;
 			}
 
-			if (!input.isBusy() && input.click(quantity))
+			if (!input.isBusy() && actionReady())
 			{
-				quantityClicked = true;
-				cooldown(1);
+				if (input.click(quantity))
+				{
+					quantityClicked = true;
+				}
+				actionDone();
 			}
 			setStatus("Choosing All");
 			return;
 		}
 
-		if (!input.isBusy())
+		if (!input.isBusy() && actionReady())
 		{
-			if (quantity != null && !quantity.isHidden() && input.click(quantity))
+			if (quantity != null && !quantity.isHidden())
 			{
-				cooldown(1);
+				input.click(quantity);
 			}
+			actionDone();
 			if (++menuAttempts >= MENU_ATTEMPTS)
 			{
 				stop("the anvil menu did not start");
@@ -717,6 +770,31 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 		return location != null && location.distanceTo2D(ANVIL_TILE) <= ANVIL_REACH;
 	}
 
+	/** @return true once the random delay after the previous action has passed */
+	private boolean actionReady()
+	{
+		return System.nanoTime() >= nextActionAt;
+	}
+
+	/** Starts the random 300-1500 ms gap before the next action. */
+	private void actionDone()
+	{
+		nextActionAt = System.nanoTime() + randomActionDelayNanos();
+	}
+
+	/** Random delay inside (300 ms, 1500 ms), never a round value. */
+	private static long randomActionDelayNanos()
+	{
+		ThreadLocalRandom random = ThreadLocalRandom.current();
+		long nanos;
+		do
+		{
+			nanos = random.nextLong(ACTION_DELAY_MIN_MS * 1_000_000L + 1, ACTION_DELAY_MAX_MS * 1_000_000L);
+		}
+		while (nanos % 100_000_000L == 0 || (nanos / 1_000_000L) % 100 == 0);
+		return nanos;
+	}
+
 	private boolean makeMenuOpen()
 	{
 		// Standard anvil items use the Smithing interface. Large keel parts
@@ -796,7 +874,7 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 	{
 		RoutineContext context = getContext();
 		GameInput input = context.getInput();
-		if (!input.isBusy())
+		if (!input.isBusy() && actionReady())
 		{
 			Widget cont = context.getClient().getWidget(InterfaceID.LevelupDisplay.CONTINUE);
 			boolean clicked = ++levelUpAttempts <= LEVEL_UP_CLICK_ATTEMPTS
@@ -805,7 +883,7 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 			{
 				input.pressKey(KeyEvent.VK_SPACE);
 			}
-			cooldown(1);
+			actionDone();
 		}
 		setStatus("Dismissing level up");
 	}

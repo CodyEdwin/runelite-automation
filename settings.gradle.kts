@@ -38,6 +38,7 @@ include("mobilehd")
 include("fpsmode")
 include("currenthit")
 include("mouseeffects")
+include("shiftdrop")
 include("mobilemenus")
 apply(from = "./common.settings.gradle.kts")
 
