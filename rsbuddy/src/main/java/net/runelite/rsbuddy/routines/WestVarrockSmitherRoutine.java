@@ -51,7 +51,7 @@ import net.runelite.rsbuddy.routine.TaskRoutine;
  * bank. Withdraws the bars, walks to the anvil, chooses the item and quantity,
  * waits for the batch, then banks the products and repeats.
  * <p>
- * Every action waits a random 300-1500 ms, so clicks and key presses are never
+ * Every action waits a random 300-8000 ms, so clicks and key presses are never
  * sent back to back.
  */
 public final class WestVarrockSmitherRoutine extends TaskRoutine
@@ -70,7 +70,7 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 	private static final int RESTART_LIMIT = 6;
 	private static final int LEVEL_UP_CLICK_ATTEMPTS = 3;
 	private static final long ACTION_DELAY_MIN_MS = 300L;
-	private static final long ACTION_DELAY_MAX_MS = 1500L;
+	private static final long ACTION_DELAY_MAX_MS = 8000L;
 
 	/** Metal choices. Names match the plugin's WestVarrockSmithMetal. */
 	enum Metal
@@ -776,13 +776,13 @@ public final class WestVarrockSmitherRoutine extends TaskRoutine
 		return System.nanoTime() >= nextActionAt;
 	}
 
-	/** Starts the random 300-1500 ms gap before the next action. */
+	/** Starts the random 300-8000 ms gap before the next action. */
 	private void actionDone()
 	{
 		nextActionAt = System.nanoTime() + randomActionDelayNanos();
 	}
 
-	/** Random delay inside (300 ms, 1500 ms), never a round value. */
+	/** Random delay inside (300 ms, 8000 ms), never a round value. */
 	private static long randomActionDelayNanos()
 	{
 		ThreadLocalRandom random = ThreadLocalRandom.current();
