@@ -58,6 +58,8 @@ import net.runelite.rsbuddy.debug.GeProbe;
 import net.runelite.rsbuddy.debug.WidgetDumper;
 import net.runelite.rsbuddy.debug.WidgetWatcher;
 import net.runelite.rsbuddy.input.GameInput;
+import net.runelite.rsbuddy.input.record.RecordedRun;
+import net.runelite.rsbuddy.input.record.RunStore;
 import net.runelite.rsbuddy.inventory.Inventory;
 import net.runelite.rsbuddy.routine.JarRoutineLoader;
 import net.runelite.rsbuddy.routine.ReloadingClassLoader;
@@ -189,7 +191,7 @@ public class RSBuddyPlugin extends Plugin
 		}
 
 		panel = new RoutineListPanel(routineManager, registry, config, new ConfigRoutinePreferences(configManager),
-			this::startRoutine, this::reloadRoutine, this::loadCustomRoutine);
+			input, this::startRoutine, this::reloadRoutine, this::loadCustomRoutine);
 		panel.setInputStatusSupplier(input::getBackendStatus);
 		jarLoader = new JarRoutineLoader(getClass().getClassLoader());
 		panel.setJarActions(this::rescanJars, this::exportRoutineJar);
@@ -251,6 +253,10 @@ public class RSBuddyPlugin extends Plugin
 		if (routineManager != null)
 		{
 			routineManager.stop();
+		}
+		if (input != null && input.isRecording())
+		{
+			input.stopRecording();
 		}
 
 		if (jarLoader != null)
@@ -454,8 +460,42 @@ public class RSBuddyPlugin extends Plugin
 			case "probe":
 				startProbe();
 				break;
+			case "record":
+				if (input == null)
+				{
+					chat("RSBuddy: input is not ready");
+					break;
+				}
+				String recordingName = args.length > 1 ? args[1] : "last";
+				if (input.startRecording(recordingName))
+				{
+					chat("RSBuddy: recording " + RunStore.sanitize(recordingName)
+						+ ". Start a routine, then stop it to save the run.");
+				}
+				else
+				{
+					chat("RSBuddy: already recording or replaying");
+				}
+				break;
+			case "stoprecord":
+				RecordedRun recorded = input == null ? null : input.stopRecording();
+				if (recorded == null)
+				{
+					chat("RSBuddy: not recording");
+				}
+				else
+				{
+					chat("RSBuddy: saved " + recorded.events.size() + " events as "
+						+ recorded.name + ".json");
+				}
+				break;
+			case "recordings":
+				List<String> recordings = RunStore.list();
+				chat("RSBuddy recordings: " + (recordings.isEmpty() ? "none"
+					: String.join(", ", recordings)));
+				break;
 			default:
-				chat("Usage: ::rsbuddy [status|list|start [name]|stop|widgets [label]|watch [seconds]]");
+				chat("Usage: ::rsbuddy [status|list|start [name]|stop|record [name]|stoprecord|recordings|widgets [label]|watch [seconds]]");
 				break;
 		}
 	}

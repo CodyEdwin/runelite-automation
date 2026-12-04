@@ -41,6 +41,7 @@ import net.runelite.rsbuddy.routines.HillGiantScript;
 import net.runelite.rsbuddy.routines.MotherlodeMinerScript;
 import net.runelite.rsbuddy.routines.NMZRoutine;
 import net.runelite.rsbuddy.routines.ObjectInteractScript;
+import net.runelite.rsbuddy.routines.RecordedRoutine;
 import net.runelite.rsbuddy.routines.RooftopAgilityTrainerScript;
 import net.runelite.rsbuddy.routines.WestVarrockSmitherRoutine;
 
@@ -150,6 +151,10 @@ public final class RoutineLibrary
 				config.animatedSuitPotionMode().name(),
 				config.animatedSuitDrinkBelowBoost()),
 			RoutineLibrary::animatedSuit);
+
+		registry.register(RecordedRoutine.class.getName(),
+			loader -> RoutineLoader.load(RecordedRoutine.class.getName(), loader),
+			null);
 
 		registry.register(CustomScript.class.getName(),
 			loader -> RoutineLoader.load(CustomScript.class.getName(), loader),

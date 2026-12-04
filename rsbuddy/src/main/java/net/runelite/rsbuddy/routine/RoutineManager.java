@@ -198,6 +198,11 @@ public final class RoutineManager
 	{
 		Routine script = activeScript;
 		activeScript = null;
+		if (context.getInput().isRecording())
+		{
+			context.getInput().stopRecording();
+		}
+		context.getInput().stopPlayback();
 
 		context.getInput().stopCamera();
 		context.getInput().setGroundItemPickupFilter(null);
@@ -255,6 +260,11 @@ public final class RoutineManager
 		{
 			log.error("Routine {} failed: {}", script.getName(), describeFailure(ex), ex);
 			activeScript = null;
+			if (context.getInput().isRecording())
+			{
+				context.getInput().stopRecording();
+			}
+			context.getInput().stopPlayback();
 			context.getInput().setGroundItemPickupFilter(null);
 			context.getInput().stopPileTracking();
 			context.getInput().setFastMouse(false);

@@ -59,7 +59,10 @@ import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.PluginPanel;
 import net.runelite.client.ui.components.IconTextField;
 import net.runelite.client.util.Text;
+import net.runelite.rsbuddy.input.GameInput;
 import net.runelite.rsbuddy.input.backend.InputBackendType;
+import net.runelite.rsbuddy.input.record.RecordedRun;
+import net.runelite.rsbuddy.input.record.RunStore;
 import net.runelite.rsbuddy.routine.Routine;
 import net.runelite.rsbuddy.routine.RoutineManager;
 
@@ -85,6 +88,9 @@ public final class RoutineListPanel extends PluginPanel
 	private final JLabel noticeLabel;
 	private final JComboBox<InputBackendType> inputBackendSelector;
 	private final JLabel inputStatusLabel;
+	private final GameInput input;
+	private final JTextField recordNameField;
+	private final JButton recordButton;
 	private final JPanel listPanel;
 	private final JScrollPane scrollPane;
 	private final JTextField sourceField;
@@ -101,7 +107,7 @@ public final class RoutineListPanel extends PluginPanel
 	private String expandedId;
 
 	public RoutineListPanel(RoutineManager routineManager, RoutineRegistry registry, RSBuddyConfig config,
-		RoutinePreferences preferences, Function<Routine, Routine> startRoutine,
+		RoutinePreferences preferences, GameInput input, Function<Routine, Routine> startRoutine,
 		Function<Routine, Routine> reloadRoutine, Function<String, String> loadCustom)
 	{
 		super(false);
@@ -110,6 +116,7 @@ public final class RoutineListPanel extends PluginPanel
 		this.registry = registry;
 		this.config = config;
 		this.preferences = preferences;
+		this.input = input;
 		this.startRoutine = startRoutine;
 		this.reloadRoutine = reloadRoutine;
 		this.loadCustom = loadCustom;
@@ -187,6 +194,17 @@ public final class RoutineListPanel extends PluginPanel
 		inputStatusLabel = new JLabel();
 		inputStatusLabel.setFont(FontManager.getRunescapeSmallFont());
 
+		JLabel recordTitle = new JLabel("Recorded run");
+		recordTitle.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
+		recordTitle.setFont(FontManager.getRunescapeSmallFont());
+		recordNameField = new JTextField("last");
+		recordNameField.setToolTipText("Recording name. Run a routine while recording, then stop it.");
+		recordNameField.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		recordNameField.setForeground(ColorScheme.TEXT_COLOR);
+		recordButton = new JButton("START RECORDING");
+		recordButton.setToolTipText("Capture every mouse and keyboard event the routine sends, with its delays.");
+		recordButton.addActionListener(event -> toggleRecording());
+
 		JPanel top = new JPanel();
 		top.setLayout(new DynamicGridLayout(0, 1, 0, 6));
 		top.setBorder(new EmptyBorder(10, 10, 8, 10));
@@ -199,6 +217,9 @@ public final class RoutineListPanel extends PluginPanel
 		top.add(inputTitle);
 		top.add(inputBackendSelector);
 		top.add(inputStatusLabel);
+		top.add(recordTitle);
+		top.add(recordNameField);
+		top.add(recordButton);
 		top.add(noticeLabel);
 		add(top, BorderLayout.NORTH);
 
@@ -645,8 +666,59 @@ public final class RoutineListPanel extends PluginPanel
 		return section;
 	}
 
+	private void toggleRecording()
+	{
+		if (input == null)
+		{
+			noticeLabel.setText("Input is not ready");
+			return;
+		}
+		if (input.isPlaybackActive())
+		{
+			noticeLabel.setText("Stop playback before recording");
+			return;
+		}
+		if (input.isRecording())
+		{
+			RecordedRun run = input.stopRecording();
+			noticeLabel.setText(run == null ? "Nothing recorded"
+				: "Saved " + run.name + " (" + run.events.size() + " events)");
+		}
+		else
+		{
+			String name = recordNameField.getText() == null ? "" : recordNameField.getText().trim();
+			if (name.isEmpty())
+			{
+				name = "last";
+			}
+			if (input.startRecording(name))
+			{
+				noticeLabel.setText("Recording " + RunStore.sanitize(name)
+					+ " - start a routine, then stop it");
+			}
+			else
+			{
+				noticeLabel.setText("Could not start recording");
+			}
+		}
+		refreshRecordingButton();
+	}
+
+	private void refreshRecordingButton()
+	{
+		if (recordButton == null || input == null)
+		{
+			return;
+		}
+		boolean recording = input.isRecording();
+		recordButton.setText(recording ? "STOP RECORDING" : "START RECORDING");
+		recordNameField.setEnabled(!recording);
+		recordButton.setEnabled(!input.isPlaybackActive());
+	}
+
 	private void refresh()
 	{
+		refreshRecordingButton();
 		String inputText = inputStatus.get();
 		boolean inputOk = inputText != null && inputText.startsWith("using ");
 		inputStatusLabel.setText("<html>[Input] " + (inputText == null ? "" : inputText.replace("<", "&lt;")) + "</html>");

@@ -61,6 +61,10 @@ import net.runelite.api.widgets.Widget;
 import net.runelite.rsbuddy.input.backend.HardwareInput;
 import net.runelite.rsbuddy.input.backend.HardwareInputFactory;
 import net.runelite.rsbuddy.input.backend.InputBackendType;
+import net.runelite.rsbuddy.input.record.RecordedInputEvent;
+import net.runelite.rsbuddy.input.record.RecordedRun;
+import net.runelite.rsbuddy.input.record.RunRecorder;
+import net.runelite.rsbuddy.input.record.RunStore;
 
 /**
  * Sends mouse and keyboard input to the game canvas and invokes menu actions.
@@ -139,6 +143,12 @@ public final class GameInput
 	// an attentive player: a short human reaction delay, then a Fitts-style
 	// movement whose duration grows with the log of the distance.
 	private volatile boolean fastMouse;
+
+	// Whole-run recording: every event GameInput sends is captured with its
+	// real delay. Playback re-emits the run with small, coherent variations.
+	private volatile RunRecorder recorder;
+	private volatile PlaybackSession playback;
+	private volatile boolean playbackActive;
 
 	public GameInput(Client client)
 	{
@@ -1523,6 +1533,11 @@ public final class GameInput
 			}
 
 			backend.flush();
+			RunRecorder activeRecorder = recorder;
+			if (activeRecorder != null && !playbackActive)
+			{
+				activeRecorder.key(id, keyCode);
+			}
 		}
 		catch (RuntimeException ex)
 		{
@@ -1588,6 +1603,11 @@ public final class GameInput
 				{
 					backend.typeCharacter(character);
 					backend.flush();
+					RunRecorder activeRecorder = recorder;
+					if (activeRecorder != null && !playbackActive)
+					{
+						activeRecorder.typed(character);
+					}
 				}
 				catch (RuntimeException ex)
 				{
@@ -2519,6 +2539,7 @@ public final class GameInput
 	 */
 	public void reset()
 	{
+		stopPlayback();
 		stopCamera();
 		stopMovement();
 		HardwareInput backend = hardwareInput;
@@ -2536,6 +2557,110 @@ public final class GameInput
 		busy = false;
 		fastClicking = false;
 		pileActive = false;
+	}
+
+	// ---- whole-run recording and variation playback ----
+
+	/**
+	 * Starts capturing every hardware event this GameInput sends. Run the
+	 * routine as usual, then stop it; RoutineManager saves the run automatically.
+	 */
+	public synchronized boolean startRecording(String name)
+	{
+		if (playbackActive || recorder != null)
+		{
+			return false;
+		}
+		recorder = new RunRecorder(name == null || name.isBlank() ? "last" : name);
+		log.info("Recording input run as {}", RunStore.sanitize(name));
+		return true;
+	}
+
+	/** Stops and saves the current recording. Returns null if nothing was recording. */
+	public synchronized RecordedRun stopRecording()
+	{
+		RunRecorder activeRecorder = recorder;
+		if (activeRecorder == null)
+		{
+			return null;
+		}
+		recorder = null;
+		Canvas canvas = client.getCanvas();
+		RecordedRun run = activeRecorder.finish(
+			canvas == null ? 0 : canvas.getWidth(),
+			canvas == null ? 0 : canvas.getHeight());
+		String path = RunStore.save(run);
+		log.info("Saved {} input events to {}", run.events.size(), path);
+		return run;
+	}
+
+	public boolean isRecording()
+	{
+		return recorder != null;
+	}
+
+	public boolean isPlaybackActive()
+	{
+		return playbackActive;
+	}
+
+	public boolean playRecording(String name, double variation, int loops, Runnable done)
+	{
+		RecordedRun run = name == null || name.isBlank() ? RunStore.latest() : RunStore.load(name);
+		return run != null && playRecorded(run, variation, loops, done);
+	}
+
+	/**
+	 * Replays a recorded run using the OS hardware backend. Variation 0..1
+	 * controls path wobble and timing jitter; loops 0 means forever.
+	 */
+	public boolean playRecorded(RecordedRun run, double variation, int loops, Runnable done)
+	{
+		if (run == null || run.events == null || run.events.isEmpty() || playbackActive)
+		{
+			return false;
+		}
+		Canvas canvas = client.getCanvas();
+		if (canvas == null || !ensureHardwareInput())
+		{
+			return false;
+		}
+
+		stopCamera();
+		stopMovement();
+		stopFollowing();
+		SwingUtilities.invokeLater(canvas::requestFocusInWindow);
+		busy = true;
+		playbackActive = true;
+		PlaybackSession session = new PlaybackSession(canvas, run,
+			Math.max(0.0, Math.min(1.0, variation)), loops, done);
+		playback = session;
+		session.start();
+		return true;
+	}
+
+	public void stopPlayback()
+	{
+		PlaybackSession session = playback;
+		playback = null;
+		playbackActive = false;
+		if (session != null)
+		{
+			session.cancel();
+		}
+		busy = false;
+		HardwareInput backend = hardwareInput;
+		if (backend != null)
+		{
+			try
+			{
+				backend.releaseAll();
+			}
+			catch (RuntimeException ex)
+			{
+				backendFailed(ex);
+			}
+		}
 	}
 
 	/**
@@ -4150,6 +4275,252 @@ public final class GameInput
 		return u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
 	}
 
+	private static final class PlaybackEvent
+	{
+		final long atMs;
+		final int type;
+		final int x, y, button, clickCount, modifiers, keyCode, keyChar, scroll;
+
+		PlaybackEvent(long atMs, RecordedInputEvent source, int x, int y)
+		{
+			this.atMs = atMs;
+			this.type = source.type;
+			this.x = x;
+			this.y = y;
+			this.button = source.button;
+			this.clickCount = source.clickCount;
+			this.modifiers = source.modifiers;
+			this.keyCode = source.keyCode;
+			this.keyChar = source.keyChar;
+			this.scroll = source.scroll;
+		}
+	}
+
+	private final class PlaybackSession
+	{
+		private final Canvas canvas;
+		private final RecordedRun run;
+		private final double variation;
+		private final int totalLoops;
+		private final Runnable done;
+		private Timer timer;
+		private List<PlaybackEvent> plan = Collections.emptyList();
+		private long startedAt;
+		private int index;
+		private int loopsRemaining;
+
+		PlaybackSession(Canvas canvas, RecordedRun run, double variation, int loops, Runnable done)
+		{
+			this.canvas = canvas;
+			this.run = run;
+			this.variation = variation;
+			this.totalLoops = loops;
+			this.done = done;
+		}
+
+		void start()
+		{
+			loopsRemaining = totalLoops <= 0 ? Integer.MAX_VALUE : totalLoops;
+			beginLoop();
+			timer = new Timer(5, event -> tick());
+			timer.setCoalesce(true);
+			timer.start();
+		}
+
+		private void beginLoop()
+		{
+			plan = buildPlan();
+			index = 0;
+			startedAt = System.nanoTime();
+		}
+
+		private List<PlaybackEvent> buildPlan()
+		{
+			List<PlaybackEvent> planned = new ArrayList<>(run.events.size());
+			double scaleX = run.canvasWidth > 0 ? canvas.getWidth() / (double) run.canvasWidth : 1.0;
+			double scaleY = run.canvasHeight > 0 ? canvas.getHeight() / (double) run.canvasHeight : 1.0;
+			double amplitude = 1.2 + variation * 6.0;
+			double phase = random.nextDouble() * TAU;
+			Point pressPoint = null;
+			int pressButton = MouseEvent.NOBUTTON;
+			long at = 0;
+			int step = 0;
+
+			for (RecordedInputEvent event : run.events)
+			{
+				if (event == null)
+				{
+					continue;
+				}
+				double timingJitter = 0.025 + variation * 0.10;
+				long delay = Math.max(0, Math.round(event.delayMs
+					* (1.0 + random.nextGaussian() * timingJitter)));
+				at += delay;
+
+				int x = (int) Math.round(event.x * scaleX);
+				int y = (int) Math.round(event.y * scaleY);
+				switch (event.type)
+				{
+					case RecordedInputEvent.MOUSE_MOVED:
+						x += (int) Math.round(Math.sin(step * 0.09 + phase) * amplitude
+							+ random.nextGaussian() * 0.5);
+						y += (int) Math.round(Math.cos(step * 0.11 + phase * 1.7) * amplitude
+							+ random.nextGaussian() * 0.5);
+						break;
+					case RecordedInputEvent.MOUSE_PRESSED:
+						x += (int) Math.round(random.nextGaussian() * (0.8 + variation * 2.0));
+						y += (int) Math.round(random.nextGaussian() * (0.8 + variation * 2.0));
+						pressPoint = new Point(x, y);
+						pressButton = event.button;
+						break;
+					case RecordedInputEvent.MOUSE_RELEASED:
+						if (pressPoint != null && pressButton == event.button)
+						{
+							x = pressPoint.x;
+							y = pressPoint.y;
+						}
+						break;
+					case RecordedInputEvent.KEY_PRESSED:
+					case RecordedInputEvent.KEY_RELEASED:
+					case RecordedInputEvent.KEY_TYPED:
+					case RecordedInputEvent.WHEEL:
+					default:
+						break;
+				}
+				x = Math.max(0, Math.min(Math.max(0, canvas.getWidth() - 1), x));
+				y = Math.max(0, Math.min(Math.max(0, canvas.getHeight() - 1), y));
+				planned.add(new PlaybackEvent(at, event, x, y));
+				step++;
+			}
+			return planned;
+		}
+
+		private void tick()
+		{
+			if (!playbackActive || playback != this)
+			{
+				stopTimer();
+				return;
+			}
+			long elapsed = (System.nanoTime() - startedAt) / 1_000_000L;
+			while (index < plan.size() && elapsed >= plan.get(index).atMs)
+			{
+				dispatch(plan.get(index++));
+			}
+			if (index >= plan.size())
+			{
+				if (--loopsRemaining > 0)
+				{
+					beginLoop();
+				}
+				else
+				{
+					finish();
+				}
+			}
+		}
+
+		private void dispatch(PlaybackEvent event)
+		{
+			switch (event.type)
+			{
+				case RecordedInputEvent.MOUSE_MOVED:
+					GameInput.this.dispatch(canvas, MouseEvent.MOUSE_MOVED,
+						new Point(event.x, event.y), MouseEvent.NOBUTTON, 0, 0);
+					break;
+				case RecordedInputEvent.MOUSE_PRESSED:
+					GameInput.this.dispatch(canvas, MouseEvent.MOUSE_PRESSED,
+						new Point(event.x, event.y), event.button, Math.max(1, event.clickCount),
+						event.modifiers);
+					break;
+				case RecordedInputEvent.MOUSE_RELEASED:
+					GameInput.this.dispatch(canvas, MouseEvent.MOUSE_RELEASED,
+						new Point(event.x, event.y), event.button, Math.max(1, event.clickCount),
+						event.modifiers);
+					break;
+				case RecordedInputEvent.KEY_PRESSED:
+					dispatchKey(canvas, KeyEvent.KEY_PRESSED, event.keyCode);
+					break;
+				case RecordedInputEvent.KEY_RELEASED:
+					dispatchKey(canvas, KeyEvent.KEY_RELEASED, event.keyCode);
+					break;
+				case RecordedInputEvent.KEY_TYPED:
+					HardwareInput backend = hardwareInput;
+					if (backend != null)
+					{
+						try
+						{
+							backend.typeCharacter((char) event.keyChar);
+							backend.flush();
+						}
+						catch (RuntimeException ex)
+						{
+							backendFailed(ex);
+						}
+					}
+					break;
+				case RecordedInputEvent.WHEEL:
+					HardwareInput wheelBackend = hardwareInput;
+					if (wheelBackend != null)
+					{
+						try
+						{
+							wheelBackend.scroll(event.scroll);
+							wheelBackend.flush();
+						}
+						catch (RuntimeException ex)
+						{
+							backendFailed(ex);
+						}
+					}
+					break;
+				default:
+					break;
+			}
+		}
+
+		private void finish()
+		{
+			stopTimer();
+			if (playback == this)
+			{
+				playback = null;
+				playbackActive = false;
+				busy = false;
+			}
+			HardwareInput backend = hardwareInput;
+			if (backend != null)
+			{
+				try
+				{
+					backend.releaseAll();
+				}
+				catch (RuntimeException ex)
+				{
+					backendFailed(ex);
+				}
+			}
+			if (done != null)
+			{
+				done.run();
+			}
+		}
+
+		void cancel()
+		{
+			stopTimer();
+		}
+
+		private void stopTimer()
+		{
+			if (timer != null)
+			{
+				timer.stop();
+				timer = null;
+			}
+		}
+	}
+
 	private void stopMovement()
 	{
 		if (movementTimer != null)
@@ -4192,6 +4563,11 @@ public final class GameInput
 			}
 
 			backend.flush();
+			RunRecorder activeRecorder = recorder;
+			if (activeRecorder != null && !playbackActive)
+			{
+				activeRecorder.mouse(id, point, button, clickCount, modifiers);
+			}
 		}
 		catch (RuntimeException ex)
 		{

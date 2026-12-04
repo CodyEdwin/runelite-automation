@@ -19,6 +19,37 @@ with `--developer-mode` (the `run` task already passes it) for sideloaded plugin
 The plugin appears as **RSBuddy**. Its sidebar icon tooltip and panel title are **RSBuddy**. The
 panel is the Routine Library: a search field and a list of every registered routine.
 
+## Recorded runs
+
+RSBuddy can record the whole input stream a routine sends, then replay that run with slightly
+different paths and timing. It is pure Java and needs no Python, model files, or external server.
+
+1. Start recording with the panel's **START RECORDING** button, or:
+   ```text
+   ::rsbuddy record bankrun
+   ```
+2. Start any normal routine (for example a banking routine). Run it for one or more full cycles.
+3. Stop the routine. RSBuddy saves the run automatically to
+   `~/.runelite/rsbuddy/recordings/bankrun.json`.
+4. Select **Recorded Routine** in the library.
+5. Set:
+   - **Recording name**: `bankrun` (blank = newest recording)
+   - **Variation (0-100)**: how far the replayed path/timing may drift; default `35`
+   - **Loops (0 = infinite)**: how many times to replay
+6. Start the routine. Stop with the normal RSBuddy hotkey.
+
+Other commands:
+
+```text
+::rsbuddy stoprecord
+::rsbuddy recordings
+```
+
+A recording is a macro of the exact input sequence (canvas coordinates, buttons, keys, and delays).
+Replay works best when started in the same game state and location as the original run. It does not
+adapt to different targets or state; use the original routine for that. `Variation` adds coherent
+path wobble and timing jitter, so repeated runs are similar but never byte-identical.
+
 ## Layout
 
 | Package | Purpose |
