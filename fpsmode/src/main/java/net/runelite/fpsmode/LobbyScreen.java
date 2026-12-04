@@ -21,7 +21,7 @@ final class LobbyScreen
 {
 	interface Actions
 	{
-		void createParty();
+		void joinLobby();
 
 		void leaveParty();
 
@@ -97,27 +97,29 @@ final class LobbyScreen
 
 		if (!connected)
 		{
-			g.drawString("Create a party below, then have your friend join it from the RuneLite Party panel.",
+			g.drawString("Click JOIN LOBBY to join this world's FPS co-op party. No passphrase is needed.",
 				left, top + (int) (24 * u));
-			g.drawString("The party code is shown here so you can read it to them.", left, top + (int) (42 * u));
+			g.drawString("Anyone using FPS Mode on this world can join the same lobby.", left, top + (int) (42 * u));
 
 			add(left, py + ph - (int) (104 * u), (right - left) / 2 - (int) (6 * u), (int) (36 * u),
-				"CREATE PARTY", "create", new Color(80, 200, 110));
+				"JOIN LOBBY", "join", new Color(80, 200, 110));
 			add(left + (right - left) / 2 + (int) (6 * u), py + ph - (int) (104 * u),
 				(right - left) / 2 - (int) (6 * u), (int) (36 * u),
 				"CLOSE", "close", new Color(150, 150, 160));
 		}
 		else
 		{
-			String code = party.getPartyPassphrase();
 			PartyMember local = party.getLocalMember();
 			String name = local == null ? "Player" : local.getDisplayName();
 			long hostId = multiplayer.lobbyHostId();
 			PartyMember host = hostId < 0 ? null : party.getMemberById(hostId);
 			String hostName = host == null ? "?" : host.getDisplayName();
 			int members = party.getMembers().size();
+			String lobbyName = multiplayer.isAutoParty()
+				? "WORLD " + client.getWorld()
+				: "PRIVATE PARTY";
 
-			drawInfo(g, "PARTY CODE", code == null ? "-" : code, left, top + (int) (30 * u), u, new Color(255, 215, 110));
+			drawInfo(g, "LOBBY", lobbyName, left, top + (int) (30 * u), u, new Color(255, 215, 110));
 			drawInfo(g, "HOST", hostName, left, top + (int) (58 * u), u, new Color(255, 215, 110));
 			drawInfo(g, "YOU", name, left, top + (int) (86 * u), u, new Color(225, 225, 235));
 			drawInfo(g, "MEMBERS", String.valueOf(members), left, top + (int) (114 * u), u, new Color(190, 190, 200));
@@ -204,8 +206,12 @@ final class LobbyScreen
 		}
 
 		g.setFont(base.deriveFont(Font.PLAIN, 10f * u));
-		center(g, "Join or leave the party from the RuneLite Party panel. The host starts the game for everyone.",
-			px + pw / 2, py + ph - (int) (12 * u), new Color(150, 150, 165));
+		String hint = !connected
+			? "One-click world lobby. The first player becomes host until the game starts."
+			: multiplayer.isAutoParty()
+				? "World lobby: no passphrase needed. The host starts the game for everyone."
+				: "Private party. The host starts the game for everyone.";
+		center(g, hint, px + pw / 2, py + ph - (int) (12 * u), new Color(150, 150, 165));
 		g.setFont(base);
 	}
 
@@ -242,8 +248,8 @@ final class LobbyScreen
 			{
 				switch (b.action)
 				{
-					case "create":
-						actions.createParty();
+					case "join":
+						actions.joinLobby();
 						break;
 					case "leave":
 						actions.leaveParty();

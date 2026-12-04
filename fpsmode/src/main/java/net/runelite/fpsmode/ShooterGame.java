@@ -140,6 +140,13 @@ final class ShooterGame
 	// Generic human NPCs used as co-op player avatars. The real player models stay hidden in
 	// FPS mode; these bodies are placed at each party member's live FPS position instead.
 	private static final int[] AVATAR_NPCS = {NpcID.MAN, NpcID.MAN2, NpcID.WOMAN, NpcID.WOMAN2};
+	// Closest visible OSRS weapon models for each FPS gun index (Pistol, SMG, Shotgun, AR, LMG,
+	// Sniper, Ray Gun). They are held next to the remote avatar so other players can see switches.
+	private static final int[] AVATAR_GUN_ITEMS = {
+		ItemID.TOXIC_BLOWPIPE, ItemID.TOXIC_BLOWPIPE, ItemID.HEAVY_BALLISTA,
+		ItemID.LIGHT_BALLISTA, ItemID.HEAVY_BALLISTA, ItemID.TWISTED_BOW,
+		ItemID.TOXIC_BLOWPIPE,
+	};
 
 	private static final class Enemy
 	{
@@ -156,8 +163,9 @@ final class ShooterGame
 		long memberId;
 		String name;
 		RuneLiteObject obj;
+		RuneLiteObject weapon;
 		double x, y, h;
-		int height, rotation, anim = -1;
+		int height, rotation, anim = -1, gun = -1;
 		boolean moving;
 	}
 
@@ -329,6 +337,11 @@ final class ShooterGame
 	boolean isStarted()
 	{
 		return started;
+	}
+
+	int currentGun()
+	{
+		return gun;
 	}
 
 	boolean isDead()
@@ -874,6 +887,10 @@ final class ShooterGame
 					rayBlast = ViewModelRenderer.RAY_BLAST_TIME;
 				}
 				playSound(gun == 5 ? SoundEffectID.CRUMBLE_HIT : SoundEffectID.FIRESTRIKE_HIT);
+				if (multiplayer != null && multiplayer.isActive())
+				{
+					multiplayer.sendShot(gun, ex, ey, ground(wv, ex, ey) - 110, yaw, pitch);
+				}
 				double spread = g.spread * (1 - 0.7 * aimT);
 				for (int p = 0; p < g.pellets; p++)
 				{
@@ -2224,6 +2241,67 @@ final class ShooterGame
 		}
 	}
 
+	void applyRemoteShot(FpsShotUpdate shot)
+	{
+		if (!attached || shot == null || shot.gun < 0 || shot.gun >= guns.length)
+		{
+			return;
+		}
+		if (Math.hypot(shot.x - lastEx, shot.y - lastEy) > 55 * 128)
+		{
+			return;
+		}
+		WorldView wv = client.getTopLevelWorldView();
+		if (wv == null)
+		{
+			return;
+		}
+		Gun g = guns[shot.gun];
+		playSound(shot.gun == 5 ? SoundEffectID.CRUMBLE_HIT : SoundEffectID.FIRESTRIKE_HIT);
+		Particle muzzle = new Particle();
+		muzzle.x = shot.x;
+		muzzle.y = shot.y;
+		muzzle.h = shot.h;
+		muzzle.life = muzzle.maxLife = 0.10;
+		muzzle.size = 18;
+		muzzle.color = g.tracer;
+		particles.add(muzzle);
+		int pellets = Math.max(1, g.pellets);
+		for (int i = 0; i < pellets; i++)
+		{
+			double yaw = shot.yaw + (pellets > 1 ? rnd.nextGaussian() * g.spread : 0);
+			double pitch = shot.pitch + (pellets > 1 ? rnd.nextGaussian() * g.spread : 0);
+			double cp = Math.cos(pitch);
+			double hx = -Math.sin(yaw) * cp, hy = Math.cos(yaw) * cp, hz = Math.sin(pitch);
+			double block = rayBlockDistance(wv, shot.x, shot.y, shot.h, hx, hy, hz, 2400);
+			double t = Math.min(block, 2400);
+			Tracer tr = new Tracer();
+			tr.x0 = shot.x;
+			tr.y0 = shot.y;
+			tr.h0 = shot.h;
+			tr.x1 = shot.x + hx * t;
+			tr.y1 = shot.y + hy * t;
+			tr.h1 = shot.h + hz * t;
+			tr.color = g.tracer;
+			tr.plasma = g.splash > 0;
+			if (tr.plasma)
+			{
+				tr.t = 0.16;
+			}
+			tracers.add(tr);
+			if (g.splash > 0)
+			{
+				Blast b = new Blast();
+				b.x = tr.x1;
+				b.y = tr.y1;
+				b.h = tr.h1;
+				b.radius = 110;
+				b.color = g.tracer;
+				blasts.add(b);
+			}
+		}
+	}
+
 	void applyRemoteDamage(int enemyId, int damage, boolean head)
 	{
 		Enemy target = null;
@@ -2328,6 +2406,34 @@ final class ShooterGame
 					}
 				}
 			}
+			int wantedGun = Math.max(0, Math.min(guns.length - 1, state.gun));
+			if (a.weapon == null || a.gun != wantedGun)
+			{
+				Model weaponModel = avatarGunModel(wantedGun);
+				if (weaponModel != null)
+				{
+					if (a.weapon == null)
+					{
+						a.weapon = client.createRuneLiteObject();
+					}
+					a.weapon.setModel(weaponModel);
+					a.weapon.setActive(true);
+					a.gun = wantedGun;
+				}
+			}
+			if (a.weapon != null)
+			{
+				double yaw = Math.PI - a.rotation * 2 * Math.PI / 2048.0;
+				double fx = -Math.sin(yaw), fy = Math.cos(yaw);
+				double rx = Math.cos(yaw), ry = Math.sin(yaw);
+				double hx = a.x + rx * 42 + fx * 12;
+				double hy = a.y + ry * 42 + fy * 12;
+				int lx = Math.max(0, Math.min(maxX, (int) (hx - baseX)));
+				int ly = Math.max(0, Math.min(maxY, (int) (hy - baseY)));
+				a.weapon.setLocation(new LocalPoint(lx, ly, wv), wv.getPlane());
+				a.weapon.setZ((int) (a.h - 110));
+				a.weapon.setOrientation(a.rotation & 2047);
+			}
 		}
 		for (Iterator<Avatar> it = avatars.values().iterator(); it.hasNext(); )
 		{
@@ -2337,6 +2443,10 @@ final class ShooterGame
 				if (a.obj != null)
 				{
 					a.obj.setActive(false);
+				}
+				if (a.weapon != null)
+				{
+					a.weapon.setActive(false);
 				}
 				it.remove();
 			}
@@ -2351,6 +2461,10 @@ final class ShooterGame
 			{
 				a.obj.setActive(false);
 			}
+			if (a.weapon != null)
+			{
+				a.weapon.setActive(false);
+			}
 		}
 		avatars.clear();
 	}
@@ -2359,6 +2473,12 @@ final class ShooterGame
 	{
 		int npc = AVATAR_NPCS[(int) Math.floorMod(memberId, AVATAR_NPCS.length)];
 		return npcModel(npc, 128);
+	}
+
+	private Model avatarGunModel(int gun)
+	{
+		int item = AVATAR_GUN_ITEMS[Math.max(0, Math.min(AVATAR_GUN_ITEMS.length - 1, gun))];
+		return itemModel(item, 190);
 	}
 
 	private void drawRemotePlayers(Graphics2D g, WorldView wv)

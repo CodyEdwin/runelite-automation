@@ -190,6 +190,22 @@ final class FpsMultiplayer
 		safeSend(update);
 	}
 
+	void sendShot(int gun, double x, double y, double h, double yaw, double pitch)
+	{
+		if (!isActive())
+		{
+			return;
+		}
+		FpsShotUpdate update = new FpsShotUpdate();
+		update.gun = gun;
+		update.x = x;
+		update.y = y;
+		update.h = h;
+		update.yaw = yaw;
+		update.pitch = pitch;
+		safeSend(update);
+	}
+
 	void onState(FpsStateUpdate update)
 	{
 		if (!isClient() || update.getMemberId() != hostId)
@@ -237,6 +253,21 @@ final class FpsMultiplayer
 			if (game != null)
 			{
 				game.applyRemotePickup(update.powerupId);
+			}
+		});
+	}
+
+	void onShot(FpsShotUpdate update)
+	{
+		if (!party.isInParty() || update.getMemberId() == localMemberId())
+		{
+			return;
+		}
+		clientThread.invoke(() ->
+		{
+			if (game != null)
+			{
+				game.applyRemoteShot(update);
 			}
 		});
 	}
@@ -320,6 +351,19 @@ final class FpsMultiplayer
 		return party.getPartyPassphrase();
 	}
 
+	/** Shared one-click lobby code: everyone using FPS Mode on this world joins the same party. */
+	String autoPartyCode()
+	{
+		int world = client.getWorld();
+		return world <= 0 ? null : "fpsmode-world-" + world;
+	}
+
+	boolean isAutoParty()
+	{
+		String code = party.getPartyPassphrase();
+		return code != null && code.startsWith("fpsmode-world-");
+	}
+
 	long lobbyHostId()
 	{
 		PartyMember local = party.getLocalMember();
@@ -375,10 +419,17 @@ final class FpsMultiplayer
 		lobbyReady.put(update.getMemberId(), update.ready);
 	}
 
-	void sendLobbyStart()
+	void sendLobbyStart(ShooterGame.Settings settings)
 	{
-		log.info("FPS co-op: host starting party game");
-		safeSend(new FpsLobbyStartUpdate());
+		log.info("FPS co-op: host starting party game with mode {}", settings.mode);
+		FpsLobbyStartUpdate update = new FpsLobbyStartUpdate();
+		update.mode = settings.mode;
+		update.bossEvery = settings.bossEvery;
+		update.startPoints = settings.startPoints;
+		update.maxZombies = settings.maxZombies;
+		update.blood = settings.blood;
+		update.holes = settings.holes;
+		safeSend(update);
 	}
 
 	private void refreshRole()
@@ -434,6 +485,7 @@ final class FpsMultiplayer
 		update.y = localY;
 		update.rotation = localRotation;
 		update.moving = localMoving;
+		update.gun = game.currentGun();
 		safeSend(update);
 	}
 

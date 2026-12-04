@@ -404,17 +404,23 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		lobby = new LobbyScreen(client, partyService, multiplayer, new LobbyScreen.Actions()
 		{
 			@Override
-			public void createParty()
+			public void joinLobby()
 			{
 				if (partyService.isInParty())
 				{
 					return;
 				}
+				String passphrase = multiplayer.autoPartyCode();
+				if (passphrase == null)
+				{
+					message("Log in before joining the world lobby.");
+					return;
+				}
 				clientThread.invokeLater(() ->
 				{
-					String passphrase = partyService.generatePassphrase();
 					partyService.changeParty(passphrase);
-					message("Party created: " + passphrase + ". Share this code and have friends join from the Party panel.");
+					message("Joined world " + client.getWorld()
+						+ " FPS co-op lobby. No passphrase needed.");
 				});
 			}
 
@@ -449,6 +455,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		wsClient.registerMessage(FpsLobbyReadyUpdate.class);
 		wsClient.registerMessage(FpsLobbyStartUpdate.class);
 		wsClient.registerMessage(FpsPlayerStateUpdate.class);
+		wsClient.registerMessage(FpsShotUpdate.class);
 		autoConfigure();
 		keyManager.registerKeyListener(this);
 		mouseManager.registerMouseListener(mouse);
@@ -473,6 +480,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		wsClient.unregisterMessage(FpsLobbyReadyUpdate.class);
 		wsClient.unregisterMessage(FpsLobbyStartUpdate.class);
 		wsClient.unregisterMessage(FpsPlayerStateUpdate.class);
+		wsClient.unregisterMessage(FpsShotUpdate.class);
 		if (multiplayer != null)
 		{
 			multiplayer.detach();
@@ -643,7 +651,7 @@ public class FpsModePlugin extends Plugin implements KeyListener
 			message("Only the host can start the co-op game.");
 			return;
 		}
-		multiplayer.sendLobbyStart();
+		multiplayer.sendLobbyStart(menu.settings);
 		lobbyOpen = false;
 		startNewGame();
 	}
@@ -1466,6 +1474,15 @@ public class FpsModePlugin extends Plugin implements KeyListener
 	}
 
 	@Subscribe
+	public void onFpsShotUpdate(FpsShotUpdate event)
+	{
+		if (multiplayer != null)
+		{
+			multiplayer.onShot(event);
+		}
+	}
+
+	@Subscribe
 	public void onFpsLobbyReadyUpdate(FpsLobbyReadyUpdate event)
 	{
 		if (multiplayer != null)
@@ -1486,6 +1503,30 @@ public class FpsModePlugin extends Plugin implements KeyListener
 		{
 			if (phase == Phase.MENU)
 			{
+				if (menu != null)
+				{
+					// The host owns the session rules. Make every joining player start in the
+					// same mode so Sandbox co-op cannot mismatch Normal clients, and so point,
+					// zombie-cap and boss-round settings match for everyone.
+					if (event.mode >= ShooterGame.MODE_CASUAL && event.mode <= ShooterGame.MODE_SANDBOX)
+					{
+						menu.settings.mode = event.mode;
+					}
+					if (event.bossEvery >= 5 && event.bossEvery <= 7)
+					{
+						menu.settings.bossEvery = event.bossEvery;
+					}
+					if (event.maxZombies >= 1 && event.maxZombies <= 100)
+					{
+						menu.settings.maxZombies = event.maxZombies;
+					}
+					if (event.startPoints >= 0)
+					{
+						menu.settings.startPoints = event.startPoints;
+					}
+					menu.settings.blood = event.blood;
+					menu.settings.holes = event.holes;
+				}
 				lobbyOpen = false;
 				message("Party host started FPS co-op.");
 				startNewGame();

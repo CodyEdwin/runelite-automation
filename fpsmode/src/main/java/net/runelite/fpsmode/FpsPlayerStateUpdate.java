@@ -9,6 +9,7 @@ public class FpsPlayerStateUpdate extends PartyMemberMessage
 	public double x, y;
 	public int rotation;
 	public boolean moving;
+	public int gun;
 
 	public FpsPlayerStateUpdate()
 	{
