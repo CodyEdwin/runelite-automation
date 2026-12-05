@@ -26,7 +26,8 @@ package net.runelite.valetotems;
 
 import java.awt.BorderLayout;
 import javax.swing.JEditorPane;
-import javax.swing.JScrollPane;
+import javax.swing.border.EmptyBorder;
+import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.PluginPanel;
 
 public class ValeTotemsPanel extends PluginPanel
@@ -35,17 +36,14 @@ public class ValeTotemsPanel extends PluginPanel
 
 	public ValeTotemsPanel()
 	{
-		super(false);
+		super();
 		setLayout(new BorderLayout());
+		setBackground(ColorScheme.DARK_GRAY_COLOR);
 		content.setEditable(false);
 		content.setOpaque(false);
-		content.setBorder(null);
+		content.setBorder(new EmptyBorder(4, 4, 4, 4));
 		content.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true);
-		JScrollPane scroll = new JScrollPane(content);
-		scroll.setBorder(null);
-		scroll.setOpaque(false);
-		scroll.getViewport().setOpaque(false);
-		add(scroll, BorderLayout.CENTER);
+		add(content, BorderLayout.CENTER);
 	}
 
 	public void refresh(String html)

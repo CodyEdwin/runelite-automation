@@ -69,13 +69,10 @@ public class ValeTotemsMinimapOverlay extends Overlay
 		}
 
 		TotemSite next = plugin.getNextSite();
-		if (config.showRoute())
+		for (Route.Segment segment : Route.SEGMENTS)
 		{
-			for (Route.Segment segment : Route.SEGMENTS)
-			{
-				boolean isNext = config.highlightNext() && segment.getDestination() == next;
-				drawPath(graphics, segment.getPoints(), isNext ? ROUTE_NEXT_COLOR : ROUTE_COLOR);
-			}
+			boolean isNext = config.highlightNext() && segment.getDestination() == next;
+			drawPath(graphics, segment.getPoints(), isNext ? ROUTE_NEXT_COLOR : ROUTE_COLOR);
 		}
 
 		for (TotemSite site : TotemSite.values())

@@ -670,7 +670,7 @@ public class ValeTotemsPlugin extends Plugin
 	private String buildPanelHtml()
 	{
 		StringBuilder sb = new StringBuilder(2048);
-		sb.append("<html><body style='color:#ddd;font-family:sans-serif;font-size:10px;width:200px'>");
+		sb.append("<html><body style='background:#1e1e1e;color:#ddd;font-family:sans-serif;font-size:10px;width:200px'>");
 
 		int remaining = 0;
 		int missingDecorations = 0;
@@ -714,6 +714,14 @@ public class ValeTotemsPlugin extends Plugin
 			.append(decorationsBank.getOrDefault(selectedWood, 0)).append(" bank)</div>");
 		sb.append("<div>Unfinished: <b>").append(remaining).append("</b> sites, <b>")
 			.append(missingDecorations).append("</b> decorations short</div>");
+		int logsNeeded = remaining;
+		int logsIfFletching = remaining + missingDecorations;
+		sb.append("<div>Need: <b>").append(logsNeeded).append("</b> logs to build");
+		if (missingDecorations > 0)
+		{
+			sb.append(", <b>").append(logsIfFletching).append("</b> logs if fletching decorations");
+		}
+		sb.append("</div>");
 		if (trailBuffActions > 0)
 		{
 			sb.append("<div style='color:#e8c15a'>Ent trail buff: ").append(trailBuffActions).append(" actions</div>");
