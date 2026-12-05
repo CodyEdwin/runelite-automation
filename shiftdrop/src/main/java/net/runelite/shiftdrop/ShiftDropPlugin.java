@@ -46,10 +46,11 @@ import net.runelite.client.plugins.PluginDescriptor;
 public class ShiftDropPlugin extends Plugin
 {
 	/**
-	 * The inventory item option index used by "Drop" (and "Destroy" for items
-	 * which cannot be dropped). Inventory item options are numbered 1-5.
+	 * The client's menu identifier for inventory option 5 ("Drop"/"Destroy").
+	 * RuneLite's item ops are offset: identifiers 2-4 are ops 1-3, 6 is op 4,
+	 * and 7 is op 5. Identifier 5 is not an item op.
 	 */
-	private static final int DROP_OPTION_INDEX = 5;
+	private static final int DROP_OPTION_ID = 7;
 	private static final String DROP_OPTION = "Drop";
 
 	@Inject
@@ -79,8 +80,9 @@ public class ShiftDropPlugin extends Plugin
 
 			entry
 				.setOption(DROP_OPTION)
-				.setIdentifier(DROP_OPTION_INDEX)
-				.setType(MenuAction.CC_OP);
+				.setIdentifier(DROP_OPTION_ID)
+				.setType(MenuAction.CC_OP)
+				.setForceLeftClick(true);
 
 			if (i != entries.length - 1)
 			{
