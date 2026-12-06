@@ -60,6 +60,7 @@ public class MobileMenusPlugin extends Plugin
 	private volatile boolean swallowClick;
 	private int dragY = Integer.MIN_VALUE;
 	private int scrollAccum;
+	private volatile boolean suppressUntilClosed;
 
 	@Provides
 	MobileMenusConfig provideConfig(ConfigManager configManager)
@@ -132,6 +133,23 @@ public class MobileMenusPlugin extends Plugin
 	void clearLayout()
 	{
 		layout = null;
+	}
+
+	/** Drops the menu and ignores the native menu until it has fully closed (after a selection). */
+	void dismissLayout()
+	{
+		layout = null;
+		suppressUntilClosed = true;
+	}
+
+	boolean isSuppressing()
+	{
+		return suppressUntilClosed;
+	}
+
+	void clearSuppress()
+	{
+		suppressUntilClosed = false;
 	}
 
 	/**
@@ -312,7 +330,7 @@ public class MobileMenusPlugin extends Plugin
 			MenuLayout.Item item = inside ? itemAt(l, e.getX(), e.getY()) : null;
 			if (!inside)
 			{
-				clearLayout();
+				dismissLayout();
 				return e;
 			}
 			if (e.getButton() == MouseEvent.BUTTON1)
@@ -324,7 +342,7 @@ public class MobileMenusPlugin extends Plugin
 					swallowClick = true;
 					e.consume();
 					select(item);
-					clearLayout();
+					dismissLayout();
 				}
 				else
 				{

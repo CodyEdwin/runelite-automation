@@ -38,6 +38,11 @@ final class MobileMenusOverlay extends Overlay
 		MenuLayout layout;
 		if (client.isMenuOpen())
 		{
+			if (plugin.isSuppressing())
+			{
+				wasMenuOpen = true;
+				return null;
+			}
 			// Freeze the menu at the moment it opens. Rebuilding it every frame while the
 			// finger moves changed the row order/height under the finger and could make the
 			// native menu close.
@@ -50,6 +55,7 @@ final class MobileMenusOverlay extends Overlay
 		}
 		else
 		{
+			plugin.clearSuppress();
 			wasMenuOpen = false;
 			layout = plugin.isLayoutFresh() ? plugin.getLayout() : null;
 		}
