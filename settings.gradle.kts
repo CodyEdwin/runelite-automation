@@ -41,6 +41,7 @@ include("mouseeffects")
 include("shiftdrop")
 include("valetotems")
 include("blowpipe")
+include("crabgame")
 include("mobilemenus")
 apply(from = "./common.settings.gradle.kts")
 
