@@ -112,6 +112,15 @@ public class MobileMenusPlugin extends Plugin
 	private void select(MenuLayout.Item item)
 	{
 		MenuEntry entry = item.entry;
+		// "Cancel" is a menu-closing entry. Do not synthesize a click at its row: at the
+		// edge of the menu that lands in the world and clicks whatever is underneath.
+		if (entry.getType() == net.runelite.api.MenuAction.CANCEL
+			|| item.option.equalsIgnoreCase("cancel"))
+		{
+			client.menuAction(entry.getParam0(), entry.getParam1(), net.runelite.api.MenuAction.CANCEL,
+				entry.getIdentifier(), entry.getItemId(), entry.getOption(), entry.getTarget());
+			return;
+		}
 		if (config.closeOnSelect() && nativeClick(item))
 		{
 			return;
