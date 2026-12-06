@@ -84,6 +84,9 @@ public final class FightCavesRoutine extends TaskRoutine
 	private int brewsSinceRestore;
 	private long lastRangingPotionAt;
 	private long lastSipAt;
+	private long lastTabClickAt;
+	private long lastPrayerClickAt;
+	private Prayer lastPrayer;
 	private final Set<Integer> taggedHealers = new HashSet<>();
 	private String targetName = "-";
 	private String prayerName = "-";
@@ -418,7 +421,16 @@ public final class FightCavesRoutine extends TaskRoutine
 
 	private boolean pray(Prayer prayer, String action)
 	{
+		long now = System.currentTimeMillis();
 		if (client().isPrayerActive(prayer))
+		{
+			prayerName = action;
+			lastPrayer = prayer;
+			return true;
+		}
+		// The varbit needs a tick to update after a click. Clicking again in that gap
+		// would toggle the prayer straight back off.
+		if (prayer == lastPrayer && now - lastPrayerClickAt < 1500)
 		{
 			prayerName = action;
 			return true;
@@ -441,11 +453,16 @@ public final class FightCavesRoutine extends TaskRoutine
 				{
 					boolean clicked = actions.clickWidget(widget, "prayer " + action, new String[]{"activate"}, "");
 					prayerName = action;
+					if (clicked)
+					{
+						lastPrayer = prayer;
+						lastPrayerClickAt = now;
+					}
 					return clicked;
 				}
 			}
 		}
-		prayerName = action + " (widget not found)";
+		prayerName = action + " (prayer icon not found)";
 		return false;
 	}
 
@@ -523,31 +540,70 @@ public final class FightCavesRoutine extends TaskRoutine
 
 	private boolean ensurePrayerTab()
 	{
-		Widget first = client().getWidget(InterfaceID.Prayerbook.PRAYER1);
-		if (first != null && !first.isHidden())
-		{
-			return true;
-		}
-		Widget icon = client().getWidget(InterfaceID.ToplevelOsrsStretch.ICON5);
-		if (icon != null && !icon.isHidden())
-		{
-			actions.clickWidget(icon, "prayer tab", new String[]{""}, "");
-		}
-		return first != null && !first.isHidden();
+		return ensureTab(InterfaceID.Prayerbook.UNIVERSE,
+			InterfaceID.ToplevelOsrsStretch.ICON5,
+			InterfaceID.Toplevel.ICON5,
+			InterfaceID.ToplevelOsm.ICON5,
+			InterfaceID.ToplevelPreEoc.ICON5);
 	}
 
 	private boolean ensureInventoryTab()
 	{
-		Widget items = client().getWidget(InterfaceID.Inventory.ITEMS);
-		if (items != null && !items.isHidden())
+		return ensureTab(InterfaceID.Inventory.ITEMS,
+			InterfaceID.ToplevelOsrsStretch.ICON3,
+			InterfaceID.Toplevel.ICON3,
+			InterfaceID.ToplevelOsm.ICON3,
+			InterfaceID.ToplevelPreEoc.ICON3);
+	}
+
+	/** Opens the side tab by clicking whichever toplevel icon is present, then retries next tick. */
+	private boolean ensureTab(int panelId, int... iconIds)
+	{
+		if (tabOpen(panelId))
 		{
 			return true;
 		}
-		Widget icon = client().getWidget(InterfaceID.ToplevelOsrsStretch.ICON3);
-		if (icon != null && !icon.isHidden())
+		for (int iconId : iconIds)
 		{
-			actions.clickWidget(icon, "inventory tab", new String[]{""}, "");
+			Widget icon = client().getWidget(iconId);
+			if (icon != null && !icon.isHidden() && icon.getBounds() != null
+				&& icon.getBounds().width > 0 && icon.getBounds().height > 0)
+			{
+				clickTab(iconId);
+				return tabOpen(panelId);
+			}
+		}
+		// No known side-tab icon: let the caller try the panel widgets directly.
+		return true;
+	}
+
+	private boolean tabOpen(int componentId)
+	{
+		Widget widget = client().getWidget(componentId);
+		if (widget == null || widget.isHidden() || widget.getBounds() == null)
+		{
 			return false;
+		}
+		return widget.getBounds().width > 0 && widget.getBounds().height > 0;
+	}
+
+	private boolean clickTab(int iconComponentId)
+	{
+		long now = System.currentTimeMillis();
+		if (now - lastTabClickAt < 1500)
+		{
+			return false;
+		}
+		Widget icon = client().getWidget(iconComponentId);
+		if (icon == null || icon.isHidden() || icon.getBounds() == null
+			|| icon.getBounds().width <= 0 || icon.getBounds().height <= 0)
+		{
+			return false;
+		}
+		if (actions.clickWidget(icon, "sidebar tab", new String[]{""}, ""))
+		{
+			lastTabClickAt = now;
+			setStatus("Opening the side tab");
 		}
 		return true;
 	}
