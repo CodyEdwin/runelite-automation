@@ -121,6 +121,8 @@ public class BlowpipePlugin extends Plugin
 	private boolean lastHitMax;
 	private int rangedXp;
 	private int hpXp;
+	private int lastRangedXpGain;
+	private long lastRangedXpGainAt;
 	private int lastRangedXp = -1;
 	private int lastHpXp = -1;
 	private int equippedBlowpipeId = -1;
@@ -214,6 +216,8 @@ public class BlowpipePlugin extends Plugin
 			if (delta > 0 && isBlowpipeActive())
 			{
 				rangedXp += delta;
+				lastRangedXpGain = delta;
+				lastRangedXpGainAt = System.currentTimeMillis();
 			}
 		}
 		else if (event.getSkill() == Skill.HITPOINTS)
@@ -306,6 +310,8 @@ public class BlowpipePlugin extends Plugin
 		lastHitMax = false;
 		rangedXp = 0;
 		hpXp = 0;
+		lastRangedXpGain = 0;
+		lastRangedXpGainAt = 0;
 		clientThread.invokeLater(() ->
 		{
 			lastRangedXp = client.getSkillExperience(Skill.RANGED);
@@ -380,6 +386,46 @@ public class BlowpipePlugin extends Plugin
 	public int getRangedXp()
 	{
 		return rangedXp;
+	}
+
+	/** Current total Ranged XP from the client, for the level progress bar. */
+	public int getCurrentRangedXp()
+	{
+		return client.getSkillExperience(Skill.RANGED);
+	}
+
+	/** Progress from the current level's start XP to the next level, 0..1. */
+	public double getRangedLevelProgress()
+	{
+		int level = getRangedLevel();
+		if (level >= 99)
+		{
+			return 1.0;
+		}
+		int start = Experience.getXpForLevel(level);
+		int next = Experience.getXpForLevel(level + 1);
+		if (next <= start)
+		{
+			return 1.0;
+		}
+		return Math.max(0.0, Math.min(1.0, (getCurrentRangedXp() - start) / (double) (next - start)));
+	}
+
+	/** Most recent Ranged XP drop, i.e. the XP credited for the last hit(s). */
+	public int getLastRangedXpGain()
+	{
+		return lastRangedXpGain;
+	}
+
+	public long getLastRangedXpGainAt()
+	{
+		return lastRangedXpGainAt;
+	}
+
+	/** Average Ranged XP per registered hit this session. */
+	public double getRangedXpPerHit()
+	{
+		return hits == 0 ? 0 : rangedXp / (double) hits;
 	}
 
 	public int getHpXp()

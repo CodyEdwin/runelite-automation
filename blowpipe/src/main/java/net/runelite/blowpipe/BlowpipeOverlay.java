@@ -106,10 +106,12 @@ public class BlowpipeOverlay extends Overlay
 		long now = System.currentTimeMillis();
 		boolean graph = config.showGraph();
 		boolean xp = config.showXp();
+		boolean xpBar = config.showXpBar();
 		boolean toxic = config.showToxicProgress();
 
 		int width = Math.round(206 * scale);
-		int height = Math.round(154 * scale) + (graph ? Math.round(30 * scale) : 0)
+		int height = Math.round(154 * scale) + (xpBar ? Math.round(38 * scale) : 0)
+			+ (graph ? Math.round(30 * scale) : 0)
 			+ (toxic ? Math.round(20 * scale) : 0);
 
 		graphics.setColor(BG);
@@ -201,6 +203,12 @@ public class BlowpipeOverlay extends Overlay
 
 		int bottom = statsTop + line * 5 + Math.round(4 * scale);
 
+		if (xpBar)
+		{
+			renderXpBar(graphics, pad, bottom, width - pad * 2, scale, small);
+			bottom += Math.round(38 * scale);
+		}
+
 		if (graph)
 		{
 			int graphHeight = Math.round(25 * scale);
@@ -249,6 +257,50 @@ public class BlowpipeOverlay extends Overlay
 		}
 
 		return new Dimension(width, height);
+	}
+
+	private void renderXpBar(Graphics2D graphics, int x, int y, int width, float scale, Font small)
+	{
+		int level = plugin.getRangedLevel();
+		double progress = plugin.getRangedLevelProgress();
+		graphics.setFont(small);
+		FontMetrics fm = graphics.getFontMetrics();
+
+		int baseline = y + Math.round(10 * scale);
+		graphics.setColor(DIM);
+		graphics.drawString("Ranged " + level, x, baseline);
+		String pct = level >= 99 ? "MAX" : String.format(Locale.US, "%.1f%%", progress * 100.0);
+		graphics.setColor(GOLD);
+		int pctX = x + fm.stringWidth("Ranged " + level) + Math.round(6 * scale);
+		graphics.drawString(pct, pctX, baseline);
+		if (level < 99)
+		{
+			String togo = fmt(plugin.getXpToNextLevel()) + " to " + (level + 1);
+			graphics.setColor(DIM);
+			graphics.drawString(togo, x + width - fm.stringWidth(togo), baseline);
+		}
+
+		int barY = y + Math.round(14 * scale);
+		int barHeight = Math.round(7 * scale);
+		graphics.setColor(new Color(0x553B2A5C));
+		graphics.fillRoundRect(x, barY, width, barHeight, barHeight, barHeight);
+		int fill = Math.round(width * (float) progress);
+		if (fill > 0)
+		{
+			fill = Math.min(width, Math.max(fill, barHeight));
+			graphics.setColor(GOLD);
+			graphics.fillRoundRect(x, barY, fill, barHeight, barHeight, barHeight);
+		}
+
+		int line2 = barY + barHeight + Math.round(11 * scale);
+		String last = "+" + fmt(plugin.getLastRangedXpGain()) + " XP";
+		graphics.setColor(plugin.getLastRangedXpGainAt() > 0
+			&& System.currentTimeMillis() - plugin.getLastRangedXpGainAt() < 1500 ? GOLD : TEXT);
+		graphics.drawString("Last " + last, x, line2);
+		String perHit = "  •  " + fmt2(plugin.getRangedXpPerHit()) + " XP/hit";
+		graphics.setColor(DIM);
+		int perHitX = x + fm.stringWidth("Last " + last);
+		graphics.drawString(perHit, perHitX, line2);
 	}
 
 	private void renderGraph(Graphics2D graphics, int x, int y, int width, int height, float scale, long now)

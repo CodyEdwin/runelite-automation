@@ -68,10 +68,21 @@ public interface BlowpipeConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "showXpBar",
+		name = "Show XP progress bar",
+		description = "Show a bar with the percentage and XP to the next Ranged level, plus XP per hit",
+		position = 3
+	)
+	default boolean showXpBar()
+	{
+		return true;
+	}
+
+	@ConfigItem(
 		keyName = "showXp",
 		name = "Show XP",
 		description = "Show Ranged/HP XP and XP per hour",
-		position = 3
+		position = 4
 	)
 	default boolean showXp()
 	{
@@ -82,7 +93,7 @@ public interface BlowpipeConfig extends Config
 		keyName = "showToxicProgress",
 		name = "Show Toxic unlock",
 		description = "Show progress towards 75 Ranged for the toxic blowpipe",
-		position = 4
+		position = 5
 	)
 	default boolean showToxicProgress()
 	{
@@ -94,7 +105,7 @@ public interface BlowpipeConfig extends Config
 		keyName = "scale",
 		name = "Scale (%)",
 		description = "Overlay text and panel scale",
-		position = 5
+		position = 6
 	)
 	default int scale()
 	{
