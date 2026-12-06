@@ -37,7 +37,9 @@ import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.inject.Inject;
 import net.runelite.api.Actor;
+import net.runelite.api.Client;
 import net.runelite.api.Point;
+import net.runelite.api.Perspective;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
@@ -58,14 +60,16 @@ public class BlowpipeOverlay extends Overlay
 	private final BlowpipePlugin plugin;
 	private final BlowpipeConfig config;
 	private final ItemManager itemManager;
+	private final Client client;
 	private final List<HitPopup> popups = new CopyOnWriteArrayList<>();
 
 	@Inject
-	BlowpipeOverlay(BlowpipePlugin plugin, BlowpipeConfig config, ItemManager itemManager)
+	BlowpipeOverlay(BlowpipePlugin plugin, BlowpipeConfig config, ItemManager itemManager, Client client)
 	{
 		this.plugin = plugin;
 		this.config = config;
 		this.itemManager = itemManager;
+		this.client = client;
 		setPosition(OverlayPosition.TOP_LEFT);
 		setLayer(OverlayLayer.ABOVE_WIDGETS);
 		setPriority(PRIORITY_HIGH);
@@ -347,49 +351,168 @@ public class BlowpipeOverlay extends Overlay
 	private void renderHitPopups(Graphics2D graphics, float scale)
 	{
 		long now = System.currentTimeMillis();
-		popups.removeIf(popup -> now - popup.start > 1150);
+		popups.removeIf(popup -> now - popup.start > 1200);
+
 		for (HitPopup popup : popups)
 		{
-			if (popup.actor == null || popup.actor.getWorldLocation() == null)
+			if (popup.actor == null || popup.actor.getLocalLocation() == null)
 			{
 				continue;
 			}
+
 			long age = now - popup.start;
-			float progress = age / 1150f;
-			float pop = age < 180 ? 1f + 0.75f * (1f - age / 180f) : 1f;
-			int alpha = Math.max(0, Math.round(255 * (1f - progress)));
+			float progress = age / 1200f;
+			int alpha = progress < 0.55f ? 255
+				: Math.max(0, Math.round(255f * (1f - (progress - 0.55f) / 0.45f)));
+			if (alpha <= 0)
+			{
+				continue;
+			}
+
 			String text = Integer.toString(popup.damage);
-			int size = Math.round((popup.max ? 24 : popup.damage == 0 ? 14 : 19) * scale * pop);
-			Font font = new Font(Font.SANS_SERIF, Font.BOLD, size);
-			graphics.setFont(font);
+			int baseSize = popup.max ? 30 : popup.damage == 0 ? 16
+				: 20 + Math.min(10, Math.round(popup.damage * 0.22f));
+			float pop = age < 150 ? 1f + 0.9f * (1f - age / 150f) : 1f;
+			int size = Math.max(6, Math.round(baseSize * scale * pop));
+			graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, size));
 			FontMetrics fm = graphics.getFontMetrics();
-			Point location = popup.actor.getCanvasTextLocation(graphics, text,
-				popup.actor.getLogicalHeight() + 18 + Math.round(progress * 30));
+
+			int rise = Math.round(progress * 54 * scale);
+			int heightOffset = popup.actor.getLogicalHeight() + 20 + rise;
+			Point location = null;
+			try
+			{
+				// The client's actor method returns null / throws on the mobile HD scene;
+				// project the local location instead.
+				location = Perspective.getCanvasTextLocation(client, graphics,
+					popup.actor.getLocalLocation(), text, heightOffset);
+			}
+			catch (Exception ignored)
+			{
+			}
+			if (location == null)
+			{
+				try
+				{
+					location = popup.actor.getCanvasTextLocation(graphics, text, heightOffset);
+				}
+				catch (Exception ignored)
+				{
+				}
+			}
 			if (location == null)
 			{
 				continue;
 			}
-			Color base = popup.max ? MAX : popup.damage == 0 ? ZERO : HIT;
-			Color color = new Color(base.getRed(), base.getGreen(), base.getBlue(), alpha);
-			Color outline = new Color(0, 0, 0, alpha);
-			int tx = location.getX() - fm.stringWidth(text) / 2;
-			int ty = location.getY();
-			graphics.setColor(outline);
-			graphics.drawString(text, tx + 1, ty + 1);
-			graphics.drawString(text, tx - 1, ty + 1);
-			graphics.drawString(text, tx + 1, ty - 1);
-			graphics.drawString(text, tx - 1, ty - 1);
-			graphics.setColor(color);
-			graphics.drawString(text, tx, ty);
+
+			int tx = location.getX() - getBounds().x + Math.round(popup.drift * progress * 24 * scale);
+			int ty = location.getY() - getBounds().y;
+			int centerX = tx + fm.stringWidth(text) / 2;
+			int centerY = ty - fm.getAscent() / 2;
+
+			Color base = popup.max ? MAX : popup.damage == 0 ? ZERO
+				: blend(HIT, MAX, Math.min(1f, popup.damage / 42f));
+			Color hot = blend(base, Color.WHITE, 0.55f);
+
+			// Fading motion trail.
+			graphics.setColor(withAlpha(base, alpha / 6));
+			graphics.drawString(text, tx, ty + Math.round(11 * scale));
+			graphics.setColor(withAlpha(base, alpha / 10));
+			graphics.drawString(text, tx, ty + Math.round(20 * scale));
+
 			if (popup.max)
 			{
-				graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.round(10 * scale)));
-				String maxText = "MAX";
-				graphics.setColor(new Color(MAX.getRed(), MAX.getGreen(), MAX.getBlue(), alpha));
-				graphics.drawString(maxText, tx + fm.stringWidth(text) / 2 - graphics.getFontMetrics().stringWidth(maxText) / 2,
-					ty - Math.round(16 * scale));
+				drawBurst(graphics, centerX, centerY, size, alpha, age);
 			}
+
+			// Soft glow.
+			int glowOffset = Math.max(1, Math.round(2 * scale));
+			graphics.setColor(withAlpha(base, Math.min(110, alpha / 2)));
+			graphics.drawString(text, tx - glowOffset, ty);
+			graphics.drawString(text, tx + glowOffset, ty);
+			graphics.drawString(text, tx, ty - glowOffset);
+			graphics.drawString(text, tx, ty + glowOffset);
+
+			// Chunky outline.
+			graphics.setColor(new Color(0, 0, 0, alpha));
+			graphics.drawString(text, tx - 1, ty);
+			graphics.drawString(text, tx + 1, ty);
+			graphics.drawString(text, tx, ty - 1);
+			graphics.drawString(text, tx, ty + 1);
+			graphics.drawString(text, tx - 1, ty - 1);
+			graphics.drawString(text, tx + 1, ty - 1);
+			graphics.drawString(text, tx - 1, ty + 1);
+			graphics.drawString(text, tx + 1, ty + 1);
+
+			// Gradient fill.
+			graphics.setPaint(new java.awt.GradientPaint(tx, ty - fm.getAscent(), hot, tx, ty, base));
+			graphics.drawString(text, tx, ty);
+
+			if (popup.combo > 1)
+			{
+				graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(7, Math.round(11 * scale))));
+				int comboX = tx + fm.stringWidth(text) / 2 + Math.round(4 * scale);
+				int comboY = ty - Math.round(size * 0.55f);
+				drawOutlinedText(graphics, "x" + popup.combo, comboX, comboY, alpha,
+					popup.combo >= plugin.getBestCombo() ? GOLD : TEXT);
+			}
+
+			if (popup.max)
+			{
+				graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(7, Math.round(11 * scale))));
+				FontMetrics maxFm = graphics.getFontMetrics();
+				String maxText = "MAX!";
+				int maxX = centerX - maxFm.stringWidth(maxText) / 2;
+				int maxY = ty - size - Math.round(2 * scale);
+				drawOutlinedText(graphics, maxText, maxX, maxY, alpha, MAX);
+			}
+
+			graphics.setPaint(Color.WHITE);
 		}
+	}
+
+	private void drawBurst(Graphics2D graphics, int centerX, int centerY, int size, int alpha, long age)
+	{
+		int rays = 12;
+		float spin = age / 260f;
+		graphics.setColor(withAlpha(MAX, Math.max(0, alpha / 2)));
+		graphics.setStroke(new BasicStroke(Math.max(1f, size / 11f)));
+		for (int i = 0; i < rays; i++)
+		{
+			double angle = i * Math.PI * 2 / rays + spin;
+			int inner = Math.round(size * 0.8f);
+			int outer = inner + Math.round(size * 0.55f);
+			graphics.drawLine(
+				centerX + (int) (Math.cos(angle) * inner),
+				centerY + (int) (Math.sin(angle) * inner),
+				centerX + (int) (Math.cos(angle) * outer),
+				centerY + (int) (Math.sin(angle) * outer));
+		}
+	}
+
+	private static void drawOutlinedText(Graphics2D graphics, String text, int x, int y, int alpha, Color color)
+	{
+		graphics.setColor(new Color(0, 0, 0, alpha));
+		graphics.drawString(text, x - 1, y);
+		graphics.drawString(text, x + 1, y);
+		graphics.drawString(text, x, y - 1);
+		graphics.drawString(text, x, y + 1);
+		graphics.setColor(withAlpha(color, alpha));
+		graphics.drawString(text, x, y);
+	}
+
+	private static Color blend(Color from, Color to, float amount)
+	{
+		return new Color(
+			Math.round(from.getRed() + (to.getRed() - from.getRed()) * amount),
+			Math.round(from.getGreen() + (to.getGreen() - from.getGreen()) * amount),
+			Math.round(from.getBlue() + (to.getBlue() - from.getBlue()) * amount));
+	}
+
+	private static Color withAlpha(Color color, int alpha)
+	{
+		return new Color(color.getRed(), color.getGreen(), color.getBlue(),
+			Math.max(0, Math.min(255, alpha)));
 	}
 
 	private static String fmt(int value)
@@ -432,6 +555,7 @@ public class BlowpipeOverlay extends Overlay
 		private final boolean max;
 		private final int combo;
 		private final long start;
+		private final float drift;
 
 		private HitPopup(Actor actor, int damage, boolean max, int combo, long start)
 		{
@@ -440,6 +564,7 @@ public class BlowpipeOverlay extends Overlay
 			this.max = max;
 			this.combo = combo;
 			this.start = start;
+			this.drift = (float) (Math.random() * 2 - 1);
 		}
 	}
 }
