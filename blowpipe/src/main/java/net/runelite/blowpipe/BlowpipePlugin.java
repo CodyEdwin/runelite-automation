@@ -50,6 +50,7 @@ import net.runelite.api.events.StatChanged;
 import net.runelite.api.gameval.AnimationID;
 import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.gameval.ItemID;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.plugins.Plugin;
@@ -96,6 +97,9 @@ public class BlowpipePlugin extends Plugin
 	private Client client;
 
 	@Inject
+	private ClientThread clientThread;
+
+	@Inject
 	private BlowpipeConfig config;
 
 	@Inject
@@ -137,9 +141,14 @@ public class BlowpipePlugin extends Plugin
 		overlay.addMenuEntry(MenuAction.RUNELITE_OVERLAY, "Reset", "Blowpipe", e -> resetSession());
 		overlay.addMenuEntry(MenuAction.RUNELITE_OVERLAY_CONFIG, OPTION_CONFIGURE, "Blowpipe");
 		sessionStart = System.currentTimeMillis();
-		lastRangedXp = client.getSkillExperience(Skill.RANGED);
-		lastHpXp = client.getSkillExperience(Skill.HITPOINTS);
-		updateEquipped();
+		// startUp runs on the AWT event thread; client state access must be scheduled
+		// onto the client thread.
+		clientThread.invokeLater(() ->
+		{
+			lastRangedXp = client.getSkillExperience(Skill.RANGED);
+			lastHpXp = client.getSkillExperience(Skill.HITPOINTS);
+			updateEquipped();
+		});
 	}
 
 	@Override
@@ -297,8 +306,12 @@ public class BlowpipePlugin extends Plugin
 		lastHitMax = false;
 		rangedXp = 0;
 		hpXp = 0;
-		lastRangedXp = client.getSkillExperience(Skill.RANGED);
-		lastHpXp = client.getSkillExperience(Skill.HITPOINTS);
+		clientThread.invokeLater(() ->
+		{
+			lastRangedXp = client.getSkillExperience(Skill.RANGED);
+			lastHpXp = client.getSkillExperience(Skill.HITPOINTS);
+			updateEquipped();
+		});
 		recentHits.clear();
 		overlay.clearHits();
 	}
