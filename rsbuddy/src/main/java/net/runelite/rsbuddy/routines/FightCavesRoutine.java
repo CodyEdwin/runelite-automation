@@ -440,30 +440,143 @@ public final class FightCavesRoutine extends TaskRoutine
 			prayerName = action + " (opening prayer tab)";
 			return false;
 		}
-		for (int child = InterfaceID.Prayerbook.PRAYER1; child <= InterfaceID.Prayerbook.PRAYER30; child++)
+
+		Widget widget = findPrayerWidget(action);
+		if (widget != null)
 		{
-			Widget widget = client().getWidget(child);
-			if (widget == null || widget.isHidden() || widget.getActions() == null)
+			boolean clicked = actions.clickWidget(widget, "prayer " + action, new String[]{"activate"}, "");
+			prayerName = action;
+			if (clicked)
+			{
+				lastPrayer = prayer;
+				lastPrayerClickAt = now;
+			}
+			return clicked;
+		}
+
+		prayerName = action + " (prayer icon not found)";
+		dumpPrayerTreeOnce(action);
+		return false;
+	}
+
+	/** The prayer icons are not always direct PRAYER1..30 children; walk the whole panel. */
+	private Widget findPrayerWidget(String action)
+	{
+		Widget root = client().getWidget(InterfaceID.Prayerbook.UNIVERSE);
+		if (root == null)
+		{
+			return null;
+		}
+		java.util.IdentityHashMap<Widget, Boolean> seen = new java.util.IdentityHashMap<>();
+		java.util.ArrayDeque<Widget> queue = new java.util.ArrayDeque<>();
+		queue.add(root);
+		int visited = 0;
+		while (!queue.isEmpty() && visited++ < 1000)
+		{
+			Widget widget = queue.poll();
+			if (widget == null || seen.put(widget, Boolean.TRUE) != null)
 			{
 				continue;
 			}
-			for (String candidate : widget.getActions())
+			if (widget != root && widgetMatches(widget, action))
 			{
-				if (candidate != null && candidate.toLowerCase(Locale.ROOT).contains(action))
+				return widget;
+			}
+			addChildren(queue, widget.getChildren());
+			addChildren(queue, widget.getStaticChildren());
+			addChildren(queue, widget.getDynamicChildren());
+			addChildren(queue, widget.getNestedChildren());
+		}
+		return null;
+	}
+
+	private static void addChildren(java.util.ArrayDeque<Widget> queue, Widget[] children)
+	{
+		if (children == null)
+		{
+			return;
+		}
+		for (Widget child : children)
+		{
+			if (child != null)
+			{
+				queue.add(child);
+			}
+		}
+	}
+
+	private static boolean widgetMatches(Widget widget, String action)
+	{
+		String[] actions = widget.getActions();
+		boolean activates = false;
+		if (actions != null)
+		{
+			for (String candidate : actions)
+			{
+				if (candidate == null)
 				{
-					boolean clicked = actions.clickWidget(widget, "prayer " + action, new String[]{"activate"}, "");
-					prayerName = action;
-					if (clicked)
-					{
-						lastPrayer = prayer;
-						lastPrayerClickAt = now;
-					}
-					return clicked;
+					continue;
+				}
+				String lower = candidate.toLowerCase(Locale.ROOT);
+				if (lower.contains("activate"))
+				{
+					activates = true;
+				}
+				if (lower.contains(action))
+				{
+					return true;
 				}
 			}
 		}
-		prayerName = action + " (prayer icon not found)";
-		return false;
+		if (!activates)
+		{
+			return false;
+		}
+		String name = widget.getName();
+		if (name != null && name.toLowerCase(Locale.ROOT).contains(action))
+		{
+			return true;
+		}
+		String text = widget.getText();
+		return text != null && text.toLowerCase(Locale.ROOT).contains(action);
+	}
+
+	private boolean prayerTreeDumped;
+
+	private void dumpPrayerTreeOnce(String action)
+	{
+		if (prayerTreeDumped)
+		{
+			return;
+		}
+		prayerTreeDumped = true;
+		StringBuilder out = new StringBuilder("[FightCaves] no widget for '").append(action).append("'. Prayer panel:\n");
+		Widget root = client().getWidget(InterfaceID.Prayerbook.UNIVERSE);
+		if (root == null)
+		{
+			out.append("  root null");
+			System.out.println(out);
+			return;
+		}
+		java.util.IdentityHashMap<Widget, Boolean> seen = new java.util.IdentityHashMap<>();
+		java.util.ArrayDeque<Widget> queue = new java.util.ArrayDeque<>();
+		queue.add(root);
+		int visited = 0;
+		while (!queue.isEmpty() && visited++ < 120)
+		{
+			Widget widget = queue.poll();
+			if (widget == null || seen.put(widget, Boolean.TRUE) != null || widget.isHidden())
+			{
+				continue;
+			}
+			out.append("  id=").append(widget.getId())
+				.append(" name='").append(widget.getName())
+				.append("' actions=").append(java.util.Arrays.toString(widget.getActions()))
+				.append(" bounds=").append(widget.getBounds())
+				.append('\n');
+			addChildren(queue, widget.getChildren());
+		}
+		System.out.println(out);
 	}
 
 	private void eat()
