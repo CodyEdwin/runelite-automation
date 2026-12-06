@@ -12,7 +12,7 @@ Plugin Hub menu entries continue to work.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| Menu scale (%) | 175 | Overall size of the replacement menu. 100 = native size, 300 = 3×. |
+| Menu scale (%) | 120 | Overall size of the replacement menu. 100 = native size, 250 = 2.5×. |
 | Background opacity | 248 | Opacity of the replacement menu background. |
 | Show header | on | Draw the `Choose Option` header. |
 | Highlight hovered row | on | Highlight the row under the pointer. |

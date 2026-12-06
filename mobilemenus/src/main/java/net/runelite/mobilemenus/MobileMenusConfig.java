@@ -21,10 +21,10 @@ public interface MobileMenusConfig extends Config
 		description = "How much larger to draw the right-click menu. 100% matches the native size.",
 		position = 0
 	)
-	@Range(min = 100, max = 300)
+	@Range(min = 75, max = 250)
 	default int scale()
 	{
-		return 175;
+		return 120;
 	}
 
 	@ConfigItem(

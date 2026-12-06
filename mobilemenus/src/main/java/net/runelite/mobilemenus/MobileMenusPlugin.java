@@ -44,6 +44,9 @@ public class MobileMenusPlugin extends Plugin
 	@Inject
 	private MobileMenusConfig config;
 
+	@Inject
+	private ConfigManager configManager;
+
 	private MobileMenusOverlay overlay;
 	private Input input;
 	private Wheel wheel;
@@ -60,6 +63,12 @@ public class MobileMenusPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
+		// The old default (175%) was too large on phones; move that value down once.
+		Integer storedScale = configManager.getConfiguration(MobileMenusConfig.GROUP, "scale", Integer.class);
+		if (storedScale != null && storedScale == 175)
+		{
+			configManager.setConfiguration(MobileMenusConfig.GROUP, "scale", "120");
+		}
 		overlay = new MobileMenusOverlay(client, this, config);
 		overlayManager.add(overlay);
 		input = new Input();

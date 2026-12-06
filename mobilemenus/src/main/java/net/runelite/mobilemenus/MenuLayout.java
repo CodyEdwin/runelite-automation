@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import net.runelite.api.Client;
 import net.runelite.api.MenuEntry;
+import net.runelite.client.util.Text;
 
 /**
  * Geometry for one rendered mobile-style context menu.
@@ -86,7 +87,7 @@ final class MenuLayout
 		java.awt.Dimension real = client.getRealDimensions();
 		int canvasW = Math.max(1, real != null && real.width > 0 ? real.width : client.getCanvas().getWidth());
 		int canvasH = Math.max(1, real != null && real.height > 0 ? real.height : client.getCanvas().getHeight());
-		float scale = Math.max(1f, Math.min(3f, config.scale() / 100f));
+		float scale = Math.max(0.75f, Math.min(2.5f, config.scale() / 100f));
 
 		int nativeX = client.getMenuX();
 		int nativeY = client.getMenuY();
@@ -104,9 +105,9 @@ final class MenuLayout
 			return null;
 		}
 
-		int optionSize = Math.max(12, Math.round(15f * scale));
-		int targetSize = Math.max(11, Math.round(13.5f * scale));
-		int headerSize = Math.max(12, Math.round(13f * scale));
+		int optionSize = Math.max(11, Math.round(14.5f * scale));
+		int targetSize = Math.max(10, Math.round(13f * scale));
+		int headerSize = Math.max(11, Math.round(12.5f * scale));
 		Font optionFont = new Font(Font.SANS_SERIF, Font.BOLD, optionSize);
 		Font targetFont = new Font(Font.SANS_SERIF, Font.PLAIN, targetSize);
 		Font headerFont = new Font(Font.SANS_SERIF, Font.BOLD, headerSize);
@@ -114,14 +115,14 @@ final class MenuLayout
 		FontMetrics targetMetrics = graphics.getFontMetrics(targetFont);
 		FontMetrics headerMetrics = graphics.getFontMetrics(headerFont);
 
-		int padding = Math.max(8, Math.round(10f * scale));
-		int gap = Math.max(4, Math.round(6f * scale));
-		int rowHeight = Math.max(Math.round(15f * scale),
-			Math.max(optionMetrics.getHeight(), targetMetrics.getHeight()) + Math.round(8f * scale));
+		int padding = Math.max(7, Math.round(9f * scale));
+		int gap = Math.max(4, Math.round(5f * scale));
+		int rowHeight = Math.max(Math.round(14f * scale),
+			Math.max(optionMetrics.getHeight(), targetMetrics.getHeight()) + Math.round(7f * scale));
 		boolean showHeader = config.showHeader();
 		int headerHeight = showHeader
-			? Math.max(Math.round(19f * scale), headerMetrics.getHeight() + Math.round(7f * scale))
-			: Math.max(4, Math.round(4f * scale));
+			? Math.max(Math.round(17f * scale), headerMetrics.getHeight() + Math.round(6f * scale))
+			: Math.max(3, Math.round(3f * scale));
 
 		List<Item> visible = new ArrayList<>();
 		int textWidth = 0;
@@ -133,8 +134,8 @@ final class MenuLayout
 				break;
 			}
 			MenuEntry e = entries[idx];
-			String option = e.getOption() == null ? "" : e.getOption();
-			String target = e.getTarget() == null ? "" : e.getTarget();
+			String option = e.getOption() == null ? "" : Text.removeTags(e.getOption());
+			String target = e.getTarget() == null ? "" : Text.removeTags(e.getTarget());
 			boolean submenu = e.getSubMenu() != null;
 			int w = optionMetrics.stringWidth(option);
 			if (!target.isEmpty())
