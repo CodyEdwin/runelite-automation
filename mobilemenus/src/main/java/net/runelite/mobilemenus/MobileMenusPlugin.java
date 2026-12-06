@@ -58,6 +58,8 @@ public class MobileMenusPlugin extends Plugin
 	private volatile long layoutAt;
 	private volatile boolean synthetic;
 	private volatile boolean swallowClick;
+	private int dragY = Integer.MIN_VALUE;
+	private int scrollAccum;
 
 	@Provides
 	MobileMenusConfig provideConfig(ConfigManager configManager)
@@ -111,6 +113,8 @@ public class MobileMenusPlugin extends Plugin
 		if (layout != null)
 		{
 			this.layoutAt = System.currentTimeMillis();
+			this.dragY = Integer.MIN_VALUE;
+			this.scrollAccum = 0;
 		}
 	}
 
@@ -247,6 +251,44 @@ public class MobileMenusPlugin extends Plugin
 			&& a.getItemId() == b.getItemId();
 	}
 
+	/** Layouts use real game coordinates; input may arrive stretched or already translated. */
+	private boolean inside(MenuLayout layout, int x, int y)
+	{
+		if (layout.bounds.contains(x, y))
+		{
+			return true;
+		}
+		java.awt.Dimension real = client.getRealDimensions();
+		java.awt.Dimension stretched = client.getStretchedDimensions();
+		if (client.isStretchedEnabled() && real != null && stretched != null
+			&& real.width > 0 && real.height > 0 && stretched.width > 0 && stretched.height > 0)
+		{
+			int rx = (int) (x * (real.width / (double) stretched.width));
+			int ry = (int) (y * (real.height / (double) stretched.height));
+			return layout.bounds.contains(rx, ry);
+		}
+		return false;
+	}
+
+	private MenuLayout.Item itemAt(MenuLayout layout, int x, int y)
+	{
+		MenuLayout.Item item = layout.itemAt(x, y);
+		if (item != null)
+		{
+			return item;
+		}
+		java.awt.Dimension real = client.getRealDimensions();
+		java.awt.Dimension stretched = client.getStretchedDimensions();
+		if (client.isStretchedEnabled() && real != null && stretched != null
+			&& real.width > 0 && real.height > 0 && stretched.width > 0 && stretched.height > 0)
+		{
+			int rx = (int) (x * (real.width / (double) stretched.width));
+			int ry = (int) (y * (real.height / (double) stretched.height));
+			return layout.itemAt(rx, ry);
+		}
+		return null;
+	}
+
 	private final class Input extends MouseAdapter
 	{
 		@Override
@@ -259,18 +301,22 @@ public class MobileMenusPlugin extends Plugin
 			// A click from the previous selection can leave the release/click sequence
 			// pending. A fresh unrelated press clears it.
 			swallowClick = false;
+			dragY = Integer.MIN_VALUE;
+			scrollAccum = 0;
 			MenuLayout l = layout;
-			if (l == null || !l.contains(e.getX(), e.getY()) || !isLayoutFresh())
+			if (l == null || !isLayoutFresh())
 			{
-				if (l != null)
-				{
-					clearLayout();
-				}
+				return e;
+			}
+			boolean inside = inside(l, e.getX(), e.getY());
+			MenuLayout.Item item = inside ? itemAt(l, e.getX(), e.getY()) : null;
+			if (!inside)
+			{
+				clearLayout();
 				return e;
 			}
 			if (e.getButton() == MouseEvent.BUTTON1)
 			{
-				MenuLayout.Item item = l.itemAt(e.getX(), e.getY());
 				if (item != null)
 				{
 					System.out.println("[MobileMenus] click " + e.getX() + "," + e.getY() + " -> '"
@@ -308,6 +354,47 @@ public class MobileMenusPlugin extends Plugin
 		}
 
 		@Override
+		public MouseEvent mouseDragged(MouseEvent e)
+		{
+			return dragScroll(e);
+		}
+
+		@Override
+		public MouseEvent mouseMoved(MouseEvent e)
+		{
+			return dragScroll(e);
+		}
+
+		/** Finger movement over a too-long menu scrolls the list instead of hovering. */
+		private MouseEvent dragScroll(MouseEvent e)
+		{
+			MenuLayout l = layout;
+			if (synthetic || l == null || !isLayoutFresh() || !l.scrollable()
+				|| !inside(l, e.getX(), e.getY()))
+			{
+				dragY = Integer.MIN_VALUE;
+				return e;
+			}
+			if (dragY == Integer.MIN_VALUE)
+			{
+				dragY = e.getY();
+				scrollAccum = 0;
+				return e;
+			}
+			int step = Math.max(10, l.rowHeight);
+			scrollAccum += e.getY() - dragY;
+			dragY = e.getY();
+			int rows = scrollAccum / step;
+			if (rows != 0)
+			{
+				scrollAccum -= rows * step;
+				// Finger up = reveal lower options.
+				l.scrollBy(-rows);
+			}
+			return e;
+		}
+
+		@Override
 		public MouseEvent mouseClicked(MouseEvent e)
 		{
 			if (synthetic)
@@ -333,18 +420,11 @@ public class MobileMenusPlugin extends Plugin
 				return e;
 			}
 			MenuLayout l = layout;
-			if (l == null || !l.contains(e.getX(), e.getY()))
+			if (l == null || !inside(l, e.getX(), e.getY()))
 			{
 				return e;
 			}
-			int total = client.getMenu().getMenuEntries().length;
-			int max = Math.max(0, total - l.items.size());
-			int scroll = client.getMenuScroll();
-			int target = Math.max(0, Math.min(max, scroll + (e.getWheelRotation() > 0 ? 1 : -1)));
-			if (target != scroll)
-			{
-				client.setMenuScroll(target);
-			}
+			l.scrollBy(e.getWheelRotation() > 0 ? 1 : -1);
 			e.consume();
 			return e;
 		}

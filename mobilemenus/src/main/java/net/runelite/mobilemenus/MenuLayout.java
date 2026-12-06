@@ -54,18 +54,20 @@ final class MenuLayout
 		}
 	}
 
+	final List<Item> allItems = new ArrayList<>();
 	final List<Item> items = new ArrayList<>();
 	final Rectangle bounds;
 	final Rectangle cover;
 	final Rectangle nativeBounds;
 	final Font optionFont, targetFont, headerFont;
 	final int x, y, width, height, headerHeight, rowHeight, padding, gap;
-	final int totalEntries, scroll;
+	final int totalEntries;
+	int scroll;
 	final boolean header;
 
 	private MenuLayout(int x, int y, int width, int height, int headerHeight, int rowHeight,
 		int padding, int gap, Font optionFont, Font targetFont, Font headerFont, boolean header,
-		int totalEntries, int scroll, Rectangle nativeBounds)
+		int totalEntries, Rectangle nativeBounds)
 	{
 		this.x = x;
 		this.y = y;
@@ -80,7 +82,6 @@ final class MenuLayout
 		this.headerFont = headerFont;
 		this.header = header;
 		this.totalEntries = totalEntries;
-		this.scroll = scroll;
 		this.nativeBounds = nativeBounds;
 		this.bounds = new Rectangle(x, y, width, height);
 		int cx = Math.min(nativeBounds.x, x) - 6;
@@ -108,16 +109,6 @@ final class MenuLayout
 		int nativeH = Math.max(1, client.getMenuHeight());
 		Rectangle nativeBounds = new Rectangle(nativeX, nativeY, nativeW, nativeH);
 
-		int nativeRows = Math.max(1, Math.min(entries.length,
-			(nativeH - NATIVE_HEADER_HEIGHT) / NATIVE_ROW_HEIGHT));
-		int scroll = Math.max(0, client.getMenuScroll());
-		scroll = Math.min(scroll, Math.max(0, entries.length - nativeRows));
-		int rows = Math.min(nativeRows, entries.length - scroll);
-		if (rows <= 0)
-		{
-			return null;
-		}
-
 		int optionSize = Math.max(11, Math.round(14.5f * scale));
 		int targetSize = Math.max(10, Math.round(13f * scale));
 		int headerSize = Math.max(11, Math.round(12.5f * scale));
@@ -137,15 +128,10 @@ final class MenuLayout
 			? Math.max(Math.round(17f * scale), headerMetrics.getHeight() + Math.round(6f * scale))
 			: Math.max(3, Math.round(3f * scale));
 
-		List<Item> visible = new ArrayList<>();
+		List<Item> all = new ArrayList<>();
 		int textWidth = 0;
-		for (int r = 0; r < rows; r++)
+		for (int idx = entries.length - 1; idx >= 0; idx--)
 		{
-			int idx = entries.length - 1 - (scroll + r);
-			if (idx < 0)
-			{
-				break;
-			}
 			MenuEntry e = entries[idx];
 			String option = e.getOption() == null ? "" : Text.removeTags(e.getOption());
 			String target = e.getTarget() == null ? "" : Text.removeTags(e.getTarget());
@@ -160,9 +146,9 @@ final class MenuLayout
 				w += gap + headerMetrics.stringWidth(">");
 			}
 			textWidth = Math.max(textWidth, w);
-			visible.add(new Item(e, idx, option, target, submenu));
+			all.add(new Item(e, idx, option, target, submenu));
 		}
-		if (visible.isEmpty())
+		if (all.isEmpty())
 		{
 			return null;
 		}
@@ -170,17 +156,10 @@ final class MenuLayout
 		int width = Math.max(Math.round(nativeW * scale), textWidth + padding * 2);
 		width = Math.max(width, Math.round(140f * scale));
 		width = Math.min(width, canvasW - 12);
-		int height = headerHeight + visible.size() * rowHeight;
 		int maxHeight = Math.max(rowHeight, canvasH - 12);
-		if (height > maxHeight)
-		{
-			int fit = Math.max(1, (maxHeight - headerHeight) / rowHeight);
-			while (visible.size() > fit)
-			{
-				visible.remove(visible.size() - 1);
-			}
-			height = headerHeight + visible.size() * rowHeight;
-		}
+		int maxRows = Math.max(1, (maxHeight - headerHeight) / rowHeight);
+		int rows = Math.min(all.size(), maxRows);
+		int height = headerHeight + rows * rowHeight;
 
 		int x = nativeX;
 		int y = nativeY;
@@ -197,9 +176,33 @@ final class MenuLayout
 
 		MenuLayout layout = new MenuLayout(x, y, width, height, headerHeight, rowHeight,
 			padding, gap, optionFont, targetFont, headerFont, showHeader,
-			entries.length, scroll, nativeBounds);
-		layout.items.addAll(visible);
+			all.size(), nativeBounds);
+		layout.allItems.addAll(all);
+		layout.items.addAll(all.subList(0, rows));
 		return layout;
+	}
+
+	int visibleRows()
+	{
+		return Math.max(1, (height - headerHeight) / rowHeight);
+	}
+
+	int maxScroll()
+	{
+		return Math.max(0, allItems.size() - visibleRows());
+	}
+
+	/** Scroll locally by whole rows; negative scrolls up. */
+	void scrollBy(int rows)
+	{
+		int next = Math.max(0, Math.min(maxScroll(), scroll + rows));
+		if (next == scroll)
+		{
+			return;
+		}
+		scroll = next;
+		items.clear();
+		items.addAll(allItems.subList(scroll, Math.min(allItems.size(), scroll + visibleRows())));
 	}
 
 	boolean contains(int px, int py)
