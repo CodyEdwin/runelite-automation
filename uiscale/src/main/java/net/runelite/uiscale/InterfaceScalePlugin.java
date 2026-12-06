@@ -26,6 +26,7 @@ package net.runelite.uiscale;
 
 import com.google.inject.Provides;
 import javax.inject.Inject;
+import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
 import net.runelite.api.events.GameTick;
 import net.runelite.client.config.ConfigManager;
@@ -109,9 +110,9 @@ public class InterfaceScalePlugin extends Plugin
 		if (percent <= 0)
 		{
 			int launch = launchFactor();
-			if (launch > 0)
+			if (launch > 0 && !ensureStretchedMode())
 			{
-				ensureStretchedMode();
+				return;
 			}
 			applyFactor(launch);
 			return;
@@ -121,7 +122,10 @@ public class InterfaceScalePlugin extends Plugin
 			applyFactor(0);
 			return;
 		}
-		ensureStretchedMode();
+		if (!ensureStretchedMode())
+		{
+			return;
+		}
 		applyFactor(factorFor(percent));
 	}
 
@@ -145,25 +149,50 @@ public class InterfaceScalePlugin extends Plugin
 		return false;
 	}
 
-	private void ensureStretchedMode()
+	private boolean ensureStretchedMode()
 	{
 		for (Plugin plugin : pluginManager.getPlugins())
 		{
-			if (plugin instanceof StretchedModePlugin)
+			if (!(plugin instanceof StretchedModePlugin))
 			{
-				if (!pluginManager.isPluginActive(plugin))
-				{
-					try
-					{
-						pluginManager.startPlugin(plugin);
-					}
-					catch (PluginInstantiationException ex)
-					{
-						System.err.println("[InterfaceScale] could not start Stretched Mode: " + ex);
-					}
-				}
-				return;
+				continue;
 			}
+			if (pluginManager.isPluginActive(plugin))
+			{
+				return true;
+			}
+			// PluginManager.startPlugin asserts EDT. From a game tick, schedule it and retry.
+			if (SwingUtilities.isEventDispatchThread())
+			{
+				startStretchedMode(plugin);
+			}
+			else
+			{
+				SwingUtilities.invokeLater(() -> startStretchedMode(plugin));
+			}
+			return false;
+		}
+		return false;
+	}
+
+	private void startStretchedMode(Plugin plugin)
+	{
+		if (!pluginManager.isPluginEnabled(plugin))
+		{
+			pluginManager.setPluginEnabled(plugin, true);
+		}
+		if (pluginManager.isPluginActive(plugin))
+		{
+			return;
+		}
+		try
+		{
+			boolean started = pluginManager.startPlugin(plugin);
+			System.out.println("[InterfaceScale] Stretched Mode start=" + started);
+		}
+		catch (PluginInstantiationException ex)
+		{
+			System.err.println("[InterfaceScale] could not start Stretched Mode: " + ex);
 		}
 	}
 
