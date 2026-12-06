@@ -9,6 +9,7 @@ import javax.inject.Inject;
 import net.runelite.api.Client;
 import java.util.Objects;
 import net.runelite.api.MenuEntry;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.input.MouseAdapter;
 import net.runelite.client.input.MouseManager;
@@ -46,6 +47,9 @@ public class MobileMenusPlugin extends Plugin
 
 	@Inject
 	private ConfigManager configManager;
+
+	@Inject
+	private ClientThread clientThread;
 
 	private MobileMenusOverlay overlay;
 	private Input input;
@@ -135,19 +139,23 @@ public class MobileMenusPlugin extends Plugin
 		MenuEntry entry = item.entry;
 		// "Cancel" is a menu-closing entry. Do not synthesize a click at its row: at the
 		// edge of the menu that lands in the world and clicks whatever is underneath.
-		if (entry.getType() == net.runelite.api.MenuAction.CANCEL
-			|| item.option.equalsIgnoreCase("cancel"))
+		if (item.type == net.runelite.api.MenuAction.CANCEL || item.option.equalsIgnoreCase("cancel"))
 		{
 			// Same call GameInput uses to dismiss a menu without touching the world.
-			client.menuAction(-1, -1, net.runelite.api.MenuAction.CANCEL, -1, -1, "", "");
+			clientThread.invokeLater(() ->
+				client.menuAction(-1, -1, net.runelite.api.MenuAction.CANCEL, -1, -1, "", ""));
 			return;
 		}
 		if (config.closeOnSelect() && client.isMenuOpen() && nativeClick(item))
 		{
 			return;
 		}
-		client.menuAction(entry.getParam0(), entry.getParam1(), entry.getType(),
-			entry.getIdentifier(), entry.getItemId(), entry.getOption(), entry.getTarget());
+		System.out.println("[MobileMenus] select '" + item.option + "' '" + item.target + "' type="
+			+ item.type + " p0=" + item.param0 + " p1=" + item.param1 + " id=" + item.identifier
+			+ " item=" + item.itemId + " menuOpen=" + client.isMenuOpen()
+			+ " clientThread=" + client.isClientThread());
+		clientThread.invokeLater(() -> client.menuAction(item.param0, item.param1, item.type,
+			item.identifier, item.itemId, item.option, item.target));
 	}
 
 	private boolean nativeClick(MenuLayout.Item item)
@@ -265,6 +273,8 @@ public class MobileMenusPlugin extends Plugin
 				MenuLayout.Item item = l.itemAt(e.getX(), e.getY());
 				if (item != null)
 				{
+					System.out.println("[MobileMenus] click " + e.getX() + "," + e.getY() + " -> '"
+						+ item.option + "' + '" + item.target + "' menuOpen=" + client.isMenuOpen());
 					swallowClick = true;
 					e.consume();
 					select(item);

@@ -7,6 +7,7 @@ import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.List;
 import net.runelite.api.Client;
+import net.runelite.api.MenuAction;
 import net.runelite.api.MenuEntry;
 import net.runelite.client.util.Text;
 
@@ -30,6 +31,11 @@ final class MenuLayout
 		final String option;
 		final String target;
 		final boolean submenu;
+		final MenuAction type;
+		final int identifier;
+		final int param0;
+		final int param1;
+		final int itemId;
 
 		Item(MenuEntry entry, int nativeIndex, String option, String target, boolean submenu)
 		{
@@ -38,6 +44,13 @@ final class MenuLayout
 			this.option = option == null ? "" : option;
 			this.target = target == null ? "" : target;
 			this.submenu = submenu;
+			// Snapshot the action fields: the client reuses/resets MenuEntry objects once
+			// the native menu closes, and the sticky menu must still execute the action.
+			this.type = entry.getType();
+			this.identifier = entry.getIdentifier();
+			this.param0 = entry.getParam0();
+			this.param1 = entry.getParam1();
+			this.itemId = entry.getItemId();
 		}
 	}
 
