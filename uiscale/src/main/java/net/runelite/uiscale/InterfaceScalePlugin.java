@@ -130,6 +130,7 @@ public class InterfaceScalePlugin extends Plugin
 		client.setStretchedEnabled(factor > 0 || isStretchedActive());
 		client.setScalingFactor(Math.max(0, factor));
 		client.invalidateStretching(true);
+		System.out.println("[InterfaceScale] factor=" + factor + " stretched=" + client.isStretchedEnabled());
 	}
 
 	private boolean isStretchedActive()
@@ -168,8 +169,10 @@ public class InterfaceScalePlugin extends Plugin
 
 	private static int factorFor(int percent)
 	{
+		// Stretched Mode renders at real size / (1 + factor/100), so 150% interface
+		// scale needs factor 50 (render at 2/3 then upscale by 1.5).
 		int clamped = Math.max(101, Math.min(200, percent));
-		return (int) Math.round((100.0 / clamped - 1.0) * 100.0);
+		return (int) Math.round(((clamped / 100.0) - 1.0) * 100.0);
 	}
 
 	/** The render percent the launcher/Performance mode started with (100 when unset). */
