@@ -117,8 +117,8 @@ public class MobileMenusPlugin extends Plugin
 		if (entry.getType() == net.runelite.api.MenuAction.CANCEL
 			|| item.option.equalsIgnoreCase("cancel"))
 		{
-			client.menuAction(entry.getParam0(), entry.getParam1(), net.runelite.api.MenuAction.CANCEL,
-				entry.getIdentifier(), entry.getItemId(), entry.getOption(), entry.getTarget());
+			// Same call GameInput uses to dismiss a menu without touching the world.
+			client.menuAction(-1, -1, net.runelite.api.MenuAction.CANCEL, -1, -1, "", "");
 			return;
 		}
 		if (config.closeOnSelect() && nativeClick(item))
