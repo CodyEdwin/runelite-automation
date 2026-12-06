@@ -33,6 +33,7 @@ import net.runelite.rsbuddy.routines.CatherbySharkFisherScript;
 import net.runelite.rsbuddy.routines.CombatTrainerRoutine;
 import net.runelite.rsbuddy.routines.CustomScript;
 import net.runelite.rsbuddy.routines.EdgevilleSmelterScript;
+import net.runelite.rsbuddy.routines.FightCavesRoutine;
 import net.runelite.rsbuddy.routines.FruitStallStealerScript;
 import net.runelite.rsbuddy.routines.GemCrabKillerRoutine;
 import net.runelite.rsbuddy.routines.GemCutterScript;
@@ -112,6 +113,10 @@ public final class RoutineLibrary
 			loader -> RoutineLoader.load(GemCrabKillerRoutine.class.getName(), loader,
 				config.gemCrabPotionMode().name(), config.gemCrabBoostThreshold(), config.gemCrabBoostThresholdMax()),
 			RoutineLibrary::gemCrab);
+
+		registry.register(FightCavesRoutine.class.getName(),
+			loader -> RoutineLoader.load(FightCavesRoutine.class.getName(), loader),
+			null);
 
 		registry.register(GrandExchangeFlipperScript.class.getName(),
 			loader -> RoutineLoader.load(GrandExchangeFlipperScript.class.getName(), loader),
