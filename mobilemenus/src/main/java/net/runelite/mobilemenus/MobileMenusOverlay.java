@@ -30,18 +30,32 @@ final class MobileMenusOverlay extends Overlay
 		setPriority(Overlay.PRIORITY_HIGH);
 	}
 
+	private boolean wasMenuOpen;
+
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
-		if (!client.isMenuOpen())
+		MenuLayout layout;
+		if (client.isMenuOpen())
 		{
-			plugin.setLayout(null);
-			return null;
+			// Freeze the menu at the moment it opens. Rebuilding it every frame while the
+			// finger moves changed the row order/height under the finger and could make the
+			// native menu close.
+			if (!wasMenuOpen || plugin.getLayout() == null)
+			{
+				plugin.setLayout(MenuLayout.from(client, config, graphics));
+			}
+			wasMenuOpen = true;
+			layout = plugin.getLayout();
 		}
-		MenuLayout layout = MenuLayout.from(client, config, graphics);
-		plugin.setLayout(layout);
+		else
+		{
+			wasMenuOpen = false;
+			layout = plugin.isLayoutFresh() ? plugin.getLayout() : null;
+		}
 		if (layout == null)
 		{
+			plugin.clearLayout();
 			return null;
 		}
 		Point mouse = client.getMouseCanvasPosition();

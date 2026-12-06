@@ -51,6 +51,7 @@ public class MobileMenusPlugin extends Plugin
 	private Input input;
 	private Wheel wheel;
 	private volatile MenuLayout layout;
+	private volatile long layoutAt;
 	private volatile boolean synthetic;
 	private volatile boolean swallowClick;
 
@@ -103,6 +104,26 @@ public class MobileMenusPlugin extends Plugin
 	void setLayout(MenuLayout layout)
 	{
 		this.layout = layout;
+		if (layout != null)
+		{
+			this.layoutAt = System.currentTimeMillis();
+		}
+	}
+
+	MenuLayout getLayout()
+	{
+		return layout;
+	}
+
+	/** The native menu closes when the finger leaves its small area; keep drawing our copy for a while. */
+	boolean isLayoutFresh()
+	{
+		return layout != null && System.currentTimeMillis() - layoutAt < 120_000L;
+	}
+
+	void clearLayout()
+	{
+		layout = null;
 	}
 
 	/**
@@ -121,7 +142,7 @@ public class MobileMenusPlugin extends Plugin
 			client.menuAction(-1, -1, net.runelite.api.MenuAction.CANCEL, -1, -1, "", "");
 			return;
 		}
-		if (config.closeOnSelect() && nativeClick(item))
+		if (config.closeOnSelect() && client.isMenuOpen() && nativeClick(item))
 		{
 			return;
 		}
@@ -231,8 +252,12 @@ public class MobileMenusPlugin extends Plugin
 			// pending. A fresh unrelated press clears it.
 			swallowClick = false;
 			MenuLayout l = layout;
-			if (!client.isMenuOpen() || l == null || !l.contains(e.getX(), e.getY()))
+			if (l == null || !l.contains(e.getX(), e.getY()) || !isLayoutFresh())
 			{
+				if (l != null)
+				{
+					clearLayout();
+				}
 				return e;
 			}
 			if (e.getButton() == MouseEvent.BUTTON1)
@@ -243,6 +268,7 @@ public class MobileMenusPlugin extends Plugin
 					swallowClick = true;
 					e.consume();
 					select(item);
+					clearLayout();
 				}
 				else
 				{
