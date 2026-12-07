@@ -9,6 +9,7 @@ import javax.inject.Inject;
 import net.runelite.api.Client;
 import java.util.Objects;
 import net.runelite.api.MenuEntry;
+import net.runelite.api.MenuAction;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.input.MouseAdapter;
@@ -133,6 +134,17 @@ public class MobileMenusPlugin extends Plugin
 	void clearLayout()
 	{
 		layout = null;
+	}
+
+	/** Close both the replacement menu and the native menu when the pointer leaves. */
+	void autoClose()
+	{
+		if (client.isMenuOpen())
+		{
+			clientThread.invokeLater(() ->
+				client.menuAction(-1, -1, MenuAction.CANCEL, -1, -1, "", ""));
+		}
+		dismissLayout();
 	}
 
 	/** Drops the menu and ignores the native menu until it has fully closed (after a selection). */
@@ -374,13 +386,37 @@ public class MobileMenusPlugin extends Plugin
 		@Override
 		public MouseEvent mouseDragged(MouseEvent e)
 		{
+			if (closeIfOutside(e))
+			{
+				return e;
+			}
 			return dragScroll(e);
 		}
 
 		@Override
 		public MouseEvent mouseMoved(MouseEvent e)
 		{
+			if (closeIfOutside(e))
+			{
+				return e;
+			}
 			return dragScroll(e);
+		}
+
+		/** With a real mouse (and when the finger leaves the menu) the menu should close. */
+		private boolean closeIfOutside(MouseEvent e)
+		{
+			if (synthetic)
+			{
+				return false;
+			}
+			MenuLayout l = layout;
+			if (l != null && isLayoutFresh() && !inside(l, e.getX(), e.getY()))
+			{
+				autoClose();
+				return true;
+			}
+			return false;
 		}
 
 		/** Finger movement over a too-long menu scrolls the list instead of hovering. */
