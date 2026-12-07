@@ -107,6 +107,7 @@ public class InterfaceScalePlugin extends Plugin
 	private void apply()
 	{
 		int percent = config.scale();
+		publishScale(percent);
 		if (percent <= 0)
 		{
 			int launch = launchFactor();
@@ -135,6 +136,11 @@ public class InterfaceScalePlugin extends Plugin
 		client.setScalingFactor(Math.max(0, factor));
 		client.invalidateStretching(true);
 		System.out.println("[InterfaceScale] factor=" + factor + " stretched=" + client.isStretchedEnabled());
+	}
+
+	private void publishScale(int percent)
+	{
+		System.setProperty("runelite.android.uiScale", Integer.toString(Math.max(0, percent)));
 	}
 
 	private boolean isStretchedActive()
