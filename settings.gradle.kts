@@ -44,6 +44,7 @@ include("blowpipe")
 include("crabgame")
 include("groundpickup")
 include("uiscale")
+include("sailingcam")
 include("mobilemenus")
 apply(from = "./common.settings.gradle.kts")
 
