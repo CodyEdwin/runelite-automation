@@ -25,10 +25,15 @@
 package net.runelite.sailingcam;
 
 import com.google.inject.Provides;
+import java.awt.Canvas;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
+import java.awt.event.MouseEvent;
 import javax.inject.Inject;
 import net.runelite.api.Client;
-import net.runelite.api.MenuAction;
+import net.runelite.api.Constants;
+import net.runelite.api.Perspective;
+import net.runelite.api.Point;
 import net.runelite.api.Player;
 import net.runelite.api.WorldEntity;
 import net.runelite.api.WorldView;
@@ -98,6 +103,11 @@ public class SailingCameraPlugin extends Plugin implements KeyListener
 		{
 			return;
 		}
+		// Only steer while the game is actually in set-heading mode.
+		if (client.getTopLevelWorldView().getYellowClickAction() != Constants.CLICK_ACTION_SET_HEADING)
+		{
+			return;
+		}
 
 		int step = Math.max(1, config.headingStep());
 		int delta;
@@ -126,7 +136,7 @@ public class SailingCameraPlugin extends Plugin implements KeyListener
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
-		if (!config.lockCamera())
+		if (!config.lockCamera() || !isSailing())
 		{
 			return;
 		}
@@ -150,13 +160,14 @@ public class SailingCameraPlugin extends Plugin implements KeyListener
 		}
 	}
 
-	/** Point the boat at its current target heading plus delta, via the game's SET_HEADING action. */
+	/** Point the boat at its current target heading plus delta, via a real heading click. */
 	private void steer(int delta)
 	{
 		WorldEntity boat = boatEntity();
 		Player player = client.getLocalPlayer();
 		if (boat == null || player == null)
 		{
+			System.out.println("[SailingCamera] no boat entity for steering");
 			return;
 		}
 
@@ -172,9 +183,32 @@ public class SailingCameraPlugin extends Plugin implements KeyListener
 
 		int sceneX = target.getSceneX();
 		int sceneY = target.getSceneY();
-		System.out.println("[SailingCamera] heading " + desired + " -> scene " + sceneX + "," + sceneY);
-		clientThread.invokeLater(() -> client.menuAction(sceneX, sceneY, MenuAction.SET_HEADING,
-			0, -1, "Set heading", ""));
+		Canvas canvas = client.getCanvas();
+		Point canvasPoint = null;
+		if (canvas != null)
+		{
+			canvasPoint = Perspective.localToCanvas(client, target, player.getWorldView().getPlane());
+		}
+		if (canvasPoint == null || canvasPoint.getX() <= 8 || canvasPoint.getY() <= 8
+			|| canvasPoint.getX() >= canvas.getWidth() - 8 || canvasPoint.getY() >= canvas.getHeight() - 8)
+		{
+			// Never send a guessed heading: an off-screen heading can leave the boat pointing
+			// somewhere invalid and the locked camera stuck there.
+			System.out.println("[SailingCamera] heading " + desired + " off screen (scene " + sceneX + "," + sceneY + "), ignored");
+			return;
+		}
+		int x = canvasPoint.getX();
+		int y = canvasPoint.getY();
+		System.out.println("[SailingCamera] heading " + desired + " -> click " + x + "," + y);
+		clientThread.invokeLater(() ->
+		{
+			long when = System.currentTimeMillis();
+			canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_MOVED, when, 0, x, y, 0, false));
+			canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_PRESSED, when + 1,
+				InputEvent.BUTTON1_DOWN_MASK, x, y, 1, false, MouseEvent.BUTTON1));
+			canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_RELEASED, when + 2,
+				0, x, y, 1, false, MouseEvent.BUTTON1));
+		});
 	}
 
 	private boolean isSailing()
